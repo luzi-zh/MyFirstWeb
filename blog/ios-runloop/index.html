@@ -1,0 +1,2102 @@
+<!DOCTYPE html><html lang="zh-CN"> <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="description" content="从 NSRunLoop 与 CFRunLoop 源码出发，详解 RunLoop 与线程的一一对应关系、Mode/Source/Observer/Timer 底层结构体，以及完整的休眠与唤醒循环流程。"><meta name="generator" content="Astro v5.18.2"><title>深入理解 iOS RunLoop：底层结构、Mode 切换与运行流程 · 鹤卿星野</title><!-- 防止明暗主题切换闪烁（FOUC-free） --><script>
+      (() => {
+        let theme = 'light';
+        try {
+          const stored = localStorage.getItem('theme');
+          if (stored === 'dark' || stored === 'light') {
+            theme = stored;
+          } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            theme = 'dark';
+          }
+        } catch {}
+        if (theme === 'dark') {
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
+        }
+      })();
+    </script><link rel="stylesheet" href="/MyFirstWeb/_astro/_slug_.DF21NLt1.css"></head> <body class="flex flex-col min-h-screen antialiased"> <!-- 宣纸洒金 / 深空极光底纹 --> <div class="ambient-paper-aura" aria-hidden="true"></div> <!-- 底层环境星雪画布 + 顶层鼠标交互画布 --> <!-- 底层环境画布：背景飘雪（日间）与静谧星海/流星（夜间） --><canvas id="celestial-ink-canvas" data-reading-mode="true" class="fixed inset-0 w-full h-full pointer-events-none z-[1] transition-opacity duration-500 opacity-45" aria-hidden="true"></canvas> <!-- 顶层鼠标交互特效画布：离屏精灵加速（贝塞尔水墨落雪梅、星河彗尾、长按蓄力大爆开、天象奇观） --> <canvas id="cursor-fx-canvas" data-reading-mode="true" class="fixed inset-0 w-full h-full pointer-events-none z-50" aria-hidden="true"></canvas> <script>
+  (() => {
+    const bgCanvas = document.getElementById('celestial-ink-canvas');
+    const fxCanvas = document.getElementById('cursor-fx-canvas');
+    if (!(bgCanvas instanceof HTMLCanvasElement) || !(fxCanvas instanceof HTMLCanvasElement)) return;
+
+    const bgCtx = bgCanvas.getContext('2d');
+    const fxCtx = fxCanvas.getContext('2d');
+    if (!bgCtx || !fxCtx) return;
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const isReadingMode = bgCanvas.getAttribute('data-reading-mode') === 'true';
+
+    let motionEnabled = !reducedMotion.matches;
+    try {
+      const saved = localStorage.getItem('site-motion');
+      if (saved === 'off') motionEnabled = false;
+      if (saved === 'on') motionEnabled = true;
+    } catch {}
+
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    let bgDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    let fxDpr = Math.min(window.devicePixelRatio || 1, 2);
+    let rafId = 0;
+    let lastFrameTime = 0;
+
+    // ============================================================
+    // 1. 启动期离屏精灵预渲染（零每帧 shadowBlur 与路径重算）
+    // ============================================================
+    const traceSnowflakeBranches = (ctx, r, detailed) => {
+      for (let i = 0; i < 6; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI) / 3);
+
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(r, 0);
+        ctx.stroke();
+
+        const b1Pos = r * 0.56;
+        const b1Len = r * 0.34;
+        ctx.beginPath();
+        ctx.moveTo(b1Pos, 0);
+        ctx.lineTo(b1Pos + b1Len * 0.65, -b1Len * 0.68);
+        ctx.moveTo(b1Pos, 0);
+        ctx.lineTo(b1Pos + b1Len * 0.65, b1Len * 0.68);
+        ctx.stroke();
+
+        if (detailed) {
+          const b2Pos = r * 0.32;
+          const b2Len = r * 0.25;
+          ctx.beginPath();
+          ctx.moveTo(b2Pos, 0);
+          ctx.lineTo(b2Pos + b2Len * 0.62, -b2Len * 0.66);
+          ctx.moveTo(b2Pos, 0);
+          ctx.lineTo(b2Pos + b2Len * 0.62, b2Len * 0.66);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+
+      if (detailed) {
+        const hexR = r * 0.24;
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3;
+          const px = Math.cos(a) * hexR;
+          const py = Math.sin(a) * hexR;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+    };
+
+    const createSnowSprite = (size, detailed) => {
+      const cv = document.createElement('canvas');
+      cv.width = size;
+      cv.height = size;
+      const c = cv.getContext('2d');
+      if (!c) return cv;
+
+      const half = size / 2;
+      const r = half * 0.72;
+      c.translate(half, half);
+      c.lineCap = 'round';
+      c.lineJoin = 'round';
+
+      const baseWidth = detailed ? Math.max(2.2, r * 0.085) : Math.max(1.8, r * 0.14);
+
+      c.save();
+      c.shadowColor = 'rgba(30, 54, 74, 0.42)';
+      c.shadowBlur = Math.max(3, r * 0.16);
+      c.strokeStyle = 'rgba(42, 74, 98, 0.58)';
+      c.lineWidth = baseWidth + (detailed ? 2.6 : 2.0);
+      traceSnowflakeBranches(c, r, detailed);
+      c.restore();
+
+      c.strokeStyle = 'rgba(255, 255, 255, 0.98)';
+      c.lineWidth = baseWidth;
+      traceSnowflakeBranches(c, r, detailed);
+
+      c.beginPath();
+      c.arc(0, 0, Math.max(1.4, r * (detailed ? 0.08 : 0.16)), 0, Math.PI * 2);
+      c.fillStyle = '#FFFFFF';
+      c.fill();
+
+      return cv;
+    };
+
+    const createPlumPetalSprite = (size) => {
+      const cv = document.createElement('canvas');
+      cv.width = size;
+      cv.height = size;
+      const c = cv.getContext('2d');
+      if (!c) return cv;
+
+      const half = size / 2;
+      c.translate(half, half);
+
+      const grad = c.createRadialGradient(-2, -3, 1, 0, 0, half * 0.65);
+      grad.addColorStop(0, '#E8736F');
+      grad.addColorStop(0.55, '#C43B40');
+      grad.addColorStop(1, '#9E262B');
+
+      c.beginPath();
+      c.moveTo(0, -half * 0.62);
+      c.bezierCurveTo(half * 0.52, -half * 0.3, half * 0.42, half * 0.48, 0, half * 0.55);
+      c.bezierCurveTo(-half * 0.42, half * 0.48, -half * 0.52, -half * 0.3, 0, -half * 0.62);
+      c.closePath();
+
+      c.fillStyle = grad;
+      c.fill();
+      c.strokeStyle = 'rgba(255, 232, 224, 0.55)';
+      c.lineWidth = 1.1;
+      c.stroke();
+
+      return cv;
+    };
+
+    const createStarSprite = (size, rgb, fourPoint) => {
+      const cv = document.createElement('canvas');
+      cv.width = size;
+      cv.height = size;
+      const c = cv.getContext('2d');
+      if (!c) return cv;
+
+      const half = size / 2;
+      const r = half * 0.84;
+      const spikes = fourPoint ? 4 : 5;
+      const innerRatio = fourPoint ? 0.25 : 0.44;
+      const step = Math.PI / spikes;
+
+      c.translate(half, half);
+      c.beginPath();
+      for (let i = 0; i < spikes * 2; i++) {
+        const rad = i % 2 === 0 ? r : r * innerRatio;
+        const angle = i * step;
+        const px = Math.cos(angle) * rad;
+        const py = Math.sin(angle) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+      c.fillStyle = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+      c.fill();
+
+      c.beginPath();
+      c.arc(0, 0, Math.max(1.2, r * 0.2), 0, Math.PI * 2);
+      c.fillStyle = '#FFFFFF';
+      c.fill();
+
+      return cv;
+    };
+
+    const createGoldFlareSprite = (size) => {
+      const cv = document.createElement('canvas');
+      cv.width = size;
+      cv.height = size;
+      const c = cv.getContext('2d');
+      if (!c) return cv;
+
+      const half = size / 2;
+      const r = half * 0.9;
+      c.translate(half, half);
+
+      // 主十字星芒尖刺
+      c.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const rad = i % 2 === 0 ? r : r * 0.12;
+        const a = (i * Math.PI) / 4;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+      c.fillStyle = '#F2D28B';
+      c.fill();
+
+      // 斜向小星芒
+      c.save();
+      c.rotate(Math.PI / 4);
+      c.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const rad = i % 2 === 0 ? r * 0.56 : r * 0.08;
+        const a = (i * Math.PI) / 4;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+      c.fillStyle = '#7CC4FA';
+      c.fill();
+      c.restore();
+
+      c.beginPath();
+      c.arc(0, 0, r * 0.14, 0, Math.PI * 2);
+      c.fillStyle = '#FFFFFF';
+      c.fill();
+
+      return cv;
+    };
+
+    const largeSnowSprite = createSnowSprite(128, true);
+    const smallSnowSprite = createSnowSprite(64, false);
+    const plumPetalSprite = createPlumPetalSprite(48);
+    const goldFlareSprite = createGoldFlareSprite(64);
+
+    const starPalette = [
+      [240, 245, 255], // 月白
+      [124, 196, 250], // 冰蓝
+      [240, 206, 130], // 星辉鎏金
+    ];
+    const starSprites4 = starPalette.map((rgb) => createStarSprite(48, rgb, true));
+    const starSprites5 = starPalette.map((rgb) => createStarSprite(48, rgb, false));
+
+    const drawSprite = (ctx, sprite, x, y, drawRadius, rot, alpha) => {
+      if (alpha <= 0.01 || drawRadius <= 0.5) return;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, alpha);
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.drawImage(sprite, -drawRadius, -drawRadius, drawRadius * 2, drawRadius * 2);
+      ctx.restore();
+    };
+
+    // ============================================================
+    // 2. 底层环境粒子
+    // ============================================================
+    const snowCount = isReadingMode ? 24 : 46;
+    const snowflakes = Array.from({ length: snowCount }, (_, idx) => {
+      const layer = idx % 3;
+      return {
+        x: Math.random() * width,
+        y: Math.random() * height,
+        r: layer === 0 ? 0.9 + Math.random() * 0.7 : layer === 1 ? 1.5 + Math.random() * 1.1 : 2.5 + Math.random() * 1.6,
+        speedY: layer === 0 ? 0.34 + Math.random() * 0.22 : layer === 1 ? 0.56 + Math.random() * 0.32 : 0.78 + Math.random() * 0.4,
+        drift: (Math.random() - 0.5) * 0.3,
+        phase: Math.random() * Math.PI * 2,
+        alpha: layer === 0 ? 0.28 : layer === 1 ? 0.46 : 0.62,
+        crystal: layer === 2 && idx % 4 === 0,
+      };
+    });
+
+    const starCount = isReadingMode ? 48 : 88;
+    const stars = Array.from({ length: starCount }, (_, idx) => {
+      const color = idx % 6 === 0 ? starPalette[2] : idx % 3 === 0 ? starPalette[1] : starPalette[0];
+      return {
+        x: Math.random() * width,
+        y: Math.random() * height,
+        vx: (Math.random() - 0.5) * 0.08,
+        vy: (Math.random() - 0.5) * 0.08,
+        r: 0.75 + Math.random() * 1.35,
+        phase: Math.random() * Math.PI * 2,
+        twinkleSpeed: 0.014 + Math.random() * 0.022,
+        baseAlpha: 0.34 + Math.random() * 0.56,
+        color,
+      };
+    });
+
+    let shootingStars = [];
+
+    // ============================================================
+    // 3. 顶层交互特效池（笔锋/彗尾、雪花/红梅/群星爆开、长按蓄力、奇观）
+    // ============================================================
+    const inkBrushTrail = [];
+    const starRibbonTrail = [];
+    const trailParticles = [];
+    const dayClickBlooms = [];
+    const burstParticles = [];
+    const inwardParticles = [];
+    const burstComets = [];
+    const spectacleParticles = [];
+    const spectacleMeteors = [];
+
+    const chargeState = {
+      active: false,
+      x: 0,
+      y: 0,
+      startTime: 0,
+      mode: 'day',
+      rot: 0,
+      spawnAcc: 0,
+    };
+
+    const spectacleState = {
+      active: false,
+      mode: 'day',
+      remainingFrames: 0,
+      spawnAcc: 0,
+    };
+
+    let lastBrushPoint = null;
+    let lastParticlePoint = null;
+    let lastMoveTime = 0;
+    let lastParticleSpawnTime = 0;
+    let fxHasContent = false;
+
+    const spawnTrailParticle = (x, y, vxHint, vyHint, mode) => {
+      if (mode === 'day') {
+        const roll = Math.random();
+        const kind = roll < 0.16 ? 'petal' : roll < 0.52 ? 'ink' : 'flake';
+        trailParticles.push({
+          mode: 'day',
+          kind,
+          x: x + (Math.random() - 0.5) * 8,
+          y: y + (Math.random() - 0.5) * 8,
+          vx: (Math.random() - 0.5) * 0.55 + vxHint * 0.02,
+          vy: (kind === 'petal' ? 0.65 : 0.45) + Math.random() * 0.65 + Math.max(0, vyHint * 0.015),
+          r:
+            kind === 'ink'
+              ? 1.3 + Math.random() * 1.4
+              : kind === 'petal'
+              ? 4.6 + Math.random() * 2.8
+              : 4.2 + Math.random() * 3.8,
+          rot: Math.random() * Math.PI,
+          vRot: (Math.random() - 0.5) * (kind === 'petal' ? 0.08 : 0.055),
+          swayPhase: Math.random() * Math.PI * 2,
+          life: 0,
+          maxLife: kind === 'petal' ? 50 + Math.random() * 18 : 38 + Math.random() * 16,
+        });
+      } else {
+        const colorIdx = Math.floor(Math.random() * 3);
+        trailParticles.push({
+          mode: 'night',
+          x: x + (Math.random() - 0.5) * 6,
+          y: y + (Math.random() - 0.5) * 6,
+          vx: (Math.random() - 0.5) * 0.55 + vxHint * 0.025,
+          vy: (Math.random() - 0.5) * 0.55 + vyHint * 0.025 - 0.1,
+          r: 3.4 + Math.random() * 4.0,
+          rot: Math.random() * Math.PI,
+          vRot: (Math.random() - 0.5) * 0.075,
+          twinklePhase: Math.random() * Math.PI * 2,
+          life: 0,
+          maxLife: 32 + Math.random() * 14,
+          colorIdx,
+          fourPoint: Math.random() < 0.72,
+        });
+      }
+
+      if (trailParticles.length > 44) {
+        trailParticles.splice(0, trailParticles.length - 44);
+      }
+    };
+
+    const spawnDaySnowBurst = (x, y, mega = false) => {
+      const count = mega ? 34 : 20;
+      for (let i = 0; i < count; i++) {
+        const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.34;
+        const speed = (mega ? 2.8 : 2.1) + Math.random() * (mega ? 6.2 : 4.5);
+        const kind =
+          i % 6 === 0 ? 'petal' : i % 5 === 0 ? 'ink' : i % 4 === 2 ? 'grain' : 'flake';
+        burstParticles.push({
+          mode: 'day',
+          kind,
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - (mega ? 1.1 : 0.6),
+          drag: 0.945,
+          gravity: kind === 'petal' ? 0.042 : 0.055,
+          r:
+            kind === 'ink'
+              ? 1.6 + Math.random() * 1.5
+              : kind === 'grain'
+              ? 2.0 + Math.random() * 1.5
+              : kind === 'petal'
+              ? 5.5 + Math.random() * 3.8
+              : (mega ? 7.5 : 6.2) + Math.random() * (mega ? 9.0 : 7.0),
+          rot: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 0.13,
+          life: 0,
+          maxLife: (mega ? 54 : 42) + Math.random() * 18,
+          large: kind === 'flake' && (mega || i % 3 === 0),
+        });
+      }
+
+      if (burstParticles.length > 90) {
+        burstParticles.splice(0, burstParticles.length - 90);
+      }
+    };
+
+    const spawnNightStarBurst = (x, y, mega = false) => {
+      const count = mega ? 36 : 20;
+      for (let i = 0; i < count; i++) {
+        const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+        const speed = (mega ? 2.8 : 2.2) + Math.random() * (mega ? 6.4 : 4.6);
+        const colorIdx = i % 3;
+        const isSpark = i % 4 === 0;
+        const isFlare = mega && i % 6 === 0;
+        burstParticles.push({
+          mode: 'night',
+          x,
+          y,
+          prevX: x,
+          prevY: y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          drag: 0.94,
+          gravity: 0.014,
+          r: isSpark ? 1.6 + Math.random() * 1.1 : isFlare ? 9 + Math.random() * 4 : 4.6 + Math.random() * 5.2,
+          rot: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 0.13,
+          life: 0,
+          maxLife: (mega ? 48 : 38) + Math.random() * 14,
+          colorIdx,
+          fourPoint: Math.random() < 0.72,
+          isSpark,
+          isFlare,
+        });
+      }
+
+      // 爆开时放出一两道径向星芒流星尾迹（绝非圆形光晕）
+      const cometCount = mega ? 4 : 1;
+      for (let c = 0; c < cometCount; c++) {
+        const angle = (c / cometCount) * Math.PI * 2 + Math.random() * 0.8;
+        const speed = (mega ? 8.5 : 6.5) + Math.random() * 3;
+        burstComets.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          life: 0,
+          maxLife: mega ? 24 : 18,
+          gold: c % 2 === 0,
+        });
+      }
+
+      if (burstParticles.length > 90) {
+        burstParticles.splice(0, burstParticles.length - 90);
+      }
+      if (burstComets.length > 10) {
+        burstComets.splice(0, burstComets.length - 10);
+      }
+    };
+
+    const triggerSpectacle = () => {
+      if (!motionEnabled) {
+        motionEnabled = true;
+        try {
+          localStorage.setItem('site-motion', 'on');
+        } catch {}
+        window.dispatchEvent(new CustomEvent('motion-change', { detail: { enabled: true } }));
+      }
+      const mode = document.documentElement.classList.contains('dark') ? 'night' : 'day';
+      spectacleState.active = true;
+      spectacleState.mode = mode;
+      spectacleState.remainingFrames = 160;
+      spectacleState.spawnAcc = 0;
+    };
+
+    window.addEventListener('trigger-spectacle', triggerSpectacle);
+
+    window.addEventListener('dblclick', (e) => {
+      const target = e.target;
+      if (target instanceof Element && target.closest('a, button, input, textarea, select, summary')) {
+        return;
+      }
+      triggerSpectacle();
+    });
+
+    window.addEventListener(
+      'pointermove',
+      (e) => {
+        if (!motionEnabled) return;
+        const mode = document.documentElement.classList.contains('dark') ? 'night' : 'day';
+        const now = performance.now();
+        const x = e.clientX;
+        const y = e.clientY;
+
+        if (chargeState.active) {
+          chargeState.x = x;
+          chargeState.y = y;
+        }
+
+        if (!lastBrushPoint) {
+          lastBrushPoint = { x, y };
+          lastParticlePoint = { x, y };
+          lastMoveTime = now;
+          lastParticleSpawnTime = now;
+          if (mode === 'day') {
+            inkBrushTrail.push({ x, y, speed: 6, life: 0, maxLife: 20, isBreak: true });
+          } else {
+            starRibbonTrail.push({ x, y, life: 0, maxLife: 16, isBreak: true });
+          }
+          spawnTrailParticle(x, y, 0, 0, mode);
+          return;
+        }
+
+        const dx = x - lastBrushPoint.x;
+        const dy = y - lastBrushPoint.y;
+        const dist = Math.hypot(dx, dy);
+        const dt = Math.max(1, now - lastMoveTime);
+
+        if (dist >= 9) {
+          const isBreak = dt > 120 || dist > 180;
+          if (mode === 'day') {
+            inkBrushTrail.push({
+              x,
+              y,
+              speed: Math.min(40, dist),
+              life: 0,
+              maxLife: 20,
+              isBreak,
+            });
+            if (inkBrushTrail.length > 26) {
+              inkBrushTrail.splice(0, inkBrushTrail.length - 26);
+            }
+          } else {
+            starRibbonTrail.push({
+              x,
+              y,
+              life: 0,
+              maxLife: 16,
+              isBreak,
+            });
+            if (starRibbonTrail.length > 18) {
+              starRibbonTrail.splice(0, starRibbonTrail.length - 18);
+            }
+          }
+          lastBrushPoint = { x, y };
+          lastMoveTime = now;
+        }
+
+        if (lastParticlePoint) {
+          const pdx = x - lastParticlePoint.x;
+          const pdy = y - lastParticlePoint.y;
+          const pdist = Math.hypot(pdx, pdy);
+          if (pdist >= 20 && now - lastParticleSpawnTime >= 24) {
+            spawnTrailParticle(x, y, pdx, pdy, mode);
+            lastParticlePoint = { x, y };
+            lastParticleSpawnTime = now;
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!motionEnabled || e.button !== 0) return;
+        const mode = document.documentElement.classList.contains('dark') ? 'night' : 'day';
+        chargeState.active = true;
+        chargeState.x = e.clientX;
+        chargeState.y = e.clientY;
+        chargeState.startTime = performance.now();
+        chargeState.mode = mode;
+        chargeState.rot = 0;
+        chargeState.spawnAcc = 0;
+      },
+      { passive: true }
+    );
+
+    const releaseCharge = (clientX, clientY) => {
+      if (!chargeState.active) return;
+      const heldMs = performance.now() - chargeState.startTime;
+      const mode = chargeState.mode;
+      const x = clientX ?? chargeState.x;
+      const y = clientY ?? chargeState.y;
+      chargeState.active = false;
+      inwardParticles.length = 0;
+
+      if (!motionEnabled) return;
+
+      if (heldMs >= 220) {
+        // 长按蓄力释放大爆开
+        if (mode === 'day') {
+          spawnDaySnowBurst(x, y, true);
+        } else {
+          spawnNightStarBurst(x, y, true);
+        }
+      } else {
+        // 短按点击：日间大白雪花先绽放再爆开；夜间群星绽放
+        if (mode === 'day') {
+          dayClickBlooms.push({
+            x,
+            y,
+            life: 0,
+            holdFrames: 15,
+            fadeFrames: 5,
+            maxR: 34,
+            rot: Math.random() * (Math.PI / 3),
+            vRot: 0.018,
+            bursted: false,
+          });
+          if (dayClickBlooms.length > 4) {
+            dayClickBlooms.shift();
+          }
+        } else {
+          spawnNightStarBurst(x, y, false);
+        }
+      }
+    };
+
+    window.addEventListener(
+      'pointerup',
+      (e) => {
+        releaseCharge(e.clientX, e.clientY);
+      },
+      { passive: true }
+    );
+
+    window.addEventListener('pointercancel', () => {
+      chargeState.active = false;
+      inwardParticles.length = 0;
+    });
+
+    window.addEventListener('blur', () => {
+      chargeState.active = false;
+      inwardParticles.length = 0;
+    });
+
+    const resize = () => {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      bgDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      fxDpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      bgCanvas.width = Math.max(1, Math.floor(width * bgDpr));
+      bgCanvas.height = Math.max(1, Math.floor(height * bgDpr));
+      fxCanvas.width = Math.max(1, Math.floor(width * fxDpr));
+      fxCanvas.height = Math.max(1, Math.floor(height * fxDpr));
+
+      bgCtx.setTransform(bgDpr, 0, 0, bgDpr, 0, 0);
+      fxCtx.setTransform(fxDpr, 0, 0, fxDpr, 0, 0);
+
+      for (const s of stars) {
+        if (s.x > width) s.x = Math.random() * width;
+        if (s.y > height) s.y = Math.random() * height;
+      }
+      for (const f of snowflakes) {
+        if (f.x > width) f.x = Math.random() * width;
+        if (f.y > height) f.y = Math.random() * height;
+      }
+    };
+
+    const drawBackground = (animate, dt) => {
+      bgCtx.clearRect(0, 0, width, height);
+      const isDark = document.documentElement.classList.contains('dark');
+
+      if (!isDark) {
+        for (const f of snowflakes) {
+          if (animate) {
+            f.phase += 0.018 * dt;
+            f.y += f.speedY * dt;
+            f.x += (Math.sin(f.phase) * 0.3 + f.drift) * dt;
+            if (f.y > height + 10) {
+              f.y = -10;
+              f.x = Math.random() * width;
+            }
+            if (f.x < -10) f.x = width + 10;
+            if (f.x > width + 10) f.x = -10;
+          }
+
+          if (f.crystal) {
+            drawSprite(bgCtx, smallSnowSprite, f.x, f.y, f.r * 2.1, f.phase * 0.35, f.alpha * 0.65);
+          } else {
+            bgCtx.beginPath();
+            bgCtx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+            bgCtx.fillStyle = `rgba(36, 80, 107, ${f.alpha * 0.36})`;
+            bgCtx.fill();
+          }
+        }
+      } else {
+        for (const s of stars) {
+          if (animate) {
+            s.phase += s.twinkleSpeed * dt;
+            s.x += s.vx * dt;
+            s.y += s.vy * dt;
+            if (s.x < 0) s.x = width;
+            if (s.x > width) s.x = 0;
+            if (s.y < 0) s.y = height;
+            if (s.y > height) s.y = 0;
+          }
+
+          const twinkle = animate ? 0.52 + 0.48 * Math.sin(s.phase) : 0.85;
+          const alpha = s.baseAlpha * twinkle;
+          bgCtx.beginPath();
+          bgCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+          bgCtx.fillStyle = `rgba(${s.color[0]}, ${s.color[1]}, ${s.color[2]}, ${alpha})`;
+          bgCtx.fill();
+        }
+
+        if (animate) {
+          if (shootingStars.length < 2 && Math.random() < (isReadingMode ? 0.002 : 0.008) * dt) {
+            shootingStars.push({
+              x: width * (0.35 + Math.random() * 0.6),
+              y: height * (0.04 + Math.random() * 0.32),
+              vx: -(4.2 + Math.random() * 2.8),
+              vy: 1.8 + Math.random() * 1.4,
+              life: 0,
+              maxLife: 38,
+            });
+          }
+          for (let i = shootingStars.length - 1; i >= 0; i--) {
+            const st = shootingStars[i];
+            const p = st.life / st.maxLife;
+            const alpha = Math.sin(p * Math.PI) * 0.85;
+            const tailX = st.x - st.vx * 11;
+            const tailY = st.y - st.vy * 11;
+            const grad = bgCtx.createLinearGradient(st.x, st.y, tailX, tailY);
+            grad.addColorStop(0, `rgba(255, 248, 228, ${alpha})`);
+            grad.addColorStop(0.35, `rgba(124, 196, 250, ${alpha * 0.65})`);
+            grad.addColorStop(1, 'rgba(124, 196, 250, 0)');
+            bgCtx.strokeStyle = grad;
+            bgCtx.lineWidth = 1.6;
+            bgCtx.beginPath();
+            bgCtx.moveTo(st.x, st.y);
+            bgCtx.lineTo(tailX, tailY);
+            bgCtx.stroke();
+
+            st.x += st.vx * dt;
+            st.y += st.vy * dt;
+            st.life += dt;
+            if (st.life >= st.maxLife) shootingStars.splice(i, 1);
+          }
+        }
+      }
+    };
+
+    const drawInkBrushTrail = (dt) => {
+      for (let i = inkBrushTrail.length - 1; i >= 0; i--) {
+        inkBrushTrail[i].life += dt;
+        if (inkBrushTrail[i].life >= inkBrushTrail[i].maxLife) {
+          inkBrushTrail.splice(i, 1);
+        }
+      }
+
+      if (inkBrushTrail.length < 2) return;
+
+      fxCtx.save();
+      fxCtx.lineCap = 'round';
+      fxCtx.lineJoin = 'round';
+
+      const len = inkBrushTrail.length;
+      for (let i = 1; i < len; i++) {
+        const prev = inkBrushTrail[i - 1];
+        const curr = inkBrushTrail[i];
+        if (curr.isBreak) continue;
+
+        const lifeRatio = 1 - curr.life / curr.maxLife;
+        if (lifeRatio <= 0.02) continue;
+
+        const taper = i / len;
+        const pressure = Math.max(0.28, 1 - curr.speed / 38);
+        const strokeW = (1.5 + 4.2 * pressure) * taper * lifeRatio;
+
+        // 二次贝塞尔中点插值，让水墨毛笔轨迹丝滑如行草
+        const next = inkBrushTrail[i + 1];
+        const mx = next && !next.isBreak ? (curr.x + next.x) * 0.5 : curr.x;
+        const my = next && !next.isBreak ? (curr.y + next.y) * 0.5 : curr.y;
+        const pmx = i >= 2 && !prev.isBreak ? (inkBrushTrail[i - 2].x + prev.x) * 0.5 : prev.x;
+        const pmy = i >= 2 && !prev.isBreak ? (inkBrushTrail[i - 2].y + prev.y) * 0.5 : prev.y;
+
+        fxCtx.beginPath();
+        fxCtx.moveTo(pmx, pmy);
+        fxCtx.quadraticCurveTo(prev.x, prev.y, mx, my);
+        fxCtx.strokeStyle = `rgba(32, 48, 62, ${lifeRatio * taper * 0.36})`;
+        fxCtx.lineWidth = strokeW;
+        fxCtx.stroke();
+
+        if (strokeW > 1.8) {
+          fxCtx.beginPath();
+          fxCtx.moveTo(pmx + 1.5, pmy + 1.2);
+          fxCtx.quadraticCurveTo(prev.x + 1.5, prev.y + 1.2, mx + 1.5, my + 1.2);
+          fxCtx.strokeStyle = `rgba(54, 86, 110, ${lifeRatio * taper * 0.2})`;
+          fxCtx.lineWidth = strokeW * 0.4;
+          fxCtx.stroke();
+        }
+      }
+
+      fxCtx.restore();
+    };
+
+    const drawStarRibbonTrail = (dt) => {
+      for (let i = starRibbonTrail.length - 1; i >= 0; i--) {
+        starRibbonTrail[i].life += dt;
+        if (starRibbonTrail[i].life >= starRibbonTrail[i].maxLife) {
+          starRibbonTrail.splice(i, 1);
+        }
+      }
+
+      if (starRibbonTrail.length < 2) return;
+
+      fxCtx.save();
+      fxCtx.lineCap = 'round';
+      fxCtx.lineJoin = 'round';
+
+      const len = starRibbonTrail.length;
+      for (let i = 1; i < len; i++) {
+        const prev = starRibbonTrail[i - 1];
+        const curr = starRibbonTrail[i];
+        if (curr.isBreak) continue;
+
+        const lifeRatio = 1 - curr.life / curr.maxLife;
+        if (lifeRatio <= 0.02) continue;
+        const taper = i / len;
+
+        const next = starRibbonTrail[i + 1];
+        const mx = next && !next.isBreak ? (curr.x + next.x) * 0.5 : curr.x;
+        const my = next && !next.isBreak ? (curr.y + next.y) * 0.5 : curr.y;
+        const pmx = i >= 2 && !prev.isBreak ? (starRibbonTrail[i - 2].x + prev.x) * 0.5 : prev.x;
+        const pmy = i >= 2 && !prev.isBreak ? (starRibbonTrail[i - 2].y + prev.y) * 0.5 : prev.y;
+
+        fxCtx.beginPath();
+        fxCtx.moveTo(pmx, pmy);
+        fxCtx.quadraticCurveTo(prev.x, prev.y, mx, my);
+        fxCtx.strokeStyle =
+          i % 3 === 0
+            ? `rgba(240, 206, 130, ${lifeRatio * taper * 0.45})`
+            : `rgba(124, 196, 250, ${lifeRatio * taper * 0.5})`;
+        fxCtx.lineWidth = Math.max(0.6, 2.0 * taper * lifeRatio);
+        fxCtx.stroke();
+      }
+
+      fxCtx.restore();
+    };
+
+    const drawDayClickBlooms = (dt) => {
+      for (let i = dayClickBlooms.length - 1; i >= 0; i--) {
+        const bloom = dayClickBlooms[i];
+        bloom.life += dt;
+        bloom.rot += bloom.vRot * dt;
+
+        const totalFrames = bloom.holdFrames + bloom.fadeFrames;
+        if (bloom.life >= totalFrames) {
+          dayClickBlooms.splice(i, 1);
+          continue;
+        }
+
+        if (!bloom.bursted && bloom.life >= bloom.holdFrames) {
+          bloom.bursted = true;
+          spawnDaySnowBurst(bloom.x, bloom.y, false);
+        }
+
+        let scale = 1;
+        let alpha = 1;
+
+        if (bloom.life < bloom.holdFrames) {
+          const t = bloom.life / bloom.holdFrames;
+          if (t < 0.45) {
+            const p = t / 0.45;
+            scale = 0.25 + 0.83 * (1 - Math.pow(1 - p, 3));
+          } else {
+            const p = (t - 0.45) / 0.55;
+            scale = 1.08 - 0.08 * p;
+          }
+          alpha = Math.min(1, 0.45 + t * 1.45);
+
+          if (t < 0.8) {
+            const ringR = bloom.maxR * 0.72 * (0.4 + t * 1.15);
+            fxCtx.beginPath();
+            fxCtx.arc(bloom.x, bloom.y, ringR, 0, Math.PI * 2);
+            fxCtx.strokeStyle = `rgba(36, 80, 107, ${(1 - t / 0.8) * 0.34})`;
+            fxCtx.lineWidth = 1.1;
+            fxCtx.stroke();
+          }
+        } else {
+          const t = (bloom.life - bloom.holdFrames) / bloom.fadeFrames;
+          scale = 1 + t * 0.24;
+          alpha = 1 - t;
+        }
+
+        drawSprite(fxCtx, largeSnowSprite, bloom.x, bloom.y, bloom.maxR * scale, bloom.rot, alpha);
+      }
+    };
+
+    const drawChargeVortex = (dt) => {
+      if (chargeState.active) {
+        const heldMs = performance.now() - chargeState.startTime;
+        if (heldMs >= 200) {
+          const progress = Math.min(1, (heldMs - 200) / 900);
+          chargeState.rot += (0.03 + progress * 0.05) * dt;
+          chargeState.spawnAcc += dt;
+
+          // 向中心旋涡持续吸入雪花/星芒
+          if (chargeState.spawnAcc >= 2.2 && inwardParticles.length < 28) {
+            chargeState.spawnAcc = 0;
+            const angle = Math.random() * Math.PI * 2;
+            const dist = 68 + Math.random() * 52;
+            inwardParticles.push({
+              mode: chargeState.mode,
+              angle,
+              dist,
+              speed: 1.8 + Math.random() * 1.4,
+              r: 4 + Math.random() * 4.5,
+              petal: chargeState.mode === 'day' && Math.random() < 0.25,
+              colorIdx: Math.floor(Math.random() * 3),
+            });
+          }
+
+          // 绘制中心蓄力核心与细环（绝非模糊大光晕）
+          if (chargeState.mode === 'day') {
+            drawSprite(
+              fxCtx,
+              largeSnowSprite,
+              chargeState.x,
+              chargeState.y,
+              18 + progress * 22,
+              chargeState.rot,
+              0.65 + progress * 0.35
+            );
+            fxCtx.beginPath();
+            fxCtx.arc(chargeState.x, chargeState.y, 26 + progress * 24, chargeState.rot, chargeState.rot + Math.PI * 1.35);
+            fxCtx.strokeStyle = `rgba(36, 80, 107, ${0.3 + progress * 0.3})`;
+            fxCtx.lineWidth = 1.25;
+            fxCtx.stroke();
+          } else {
+            drawSprite(
+              fxCtx,
+              goldFlareSprite,
+              chargeState.x,
+              chargeState.y,
+              16 + progress * 20,
+              chargeState.rot,
+              0.75 + progress * 0.25
+            );
+            fxCtx.beginPath();
+            fxCtx.arc(chargeState.x, chargeState.y, 24 + progress * 24, -chargeState.rot * 1.4, -chargeState.rot * 1.4 + Math.PI * 1.4);
+            fxCtx.strokeStyle = `rgba(240, 206, 130, ${0.38 + progress * 0.42})`;
+            fxCtx.lineWidth = 1.2;
+            fxCtx.stroke();
+          }
+        }
+      }
+
+      for (let i = inwardParticles.length - 1; i >= 0; i--) {
+        const ip = inwardParticles[i];
+        ip.dist -= ip.speed * dt;
+        ip.angle += 0.085 * dt;
+        if (ip.dist <= 4) {
+          inwardParticles.splice(i, 1);
+          continue;
+        }
+        const px = chargeState.x + Math.cos(ip.angle) * ip.dist;
+        const py = chargeState.y + Math.sin(ip.angle) * ip.dist;
+        const alpha = Math.min(1, ip.dist / 35);
+        if (ip.mode === 'day') {
+          drawSprite(
+            fxCtx,
+            ip.petal ? plumPetalSprite : smallSnowSprite,
+            px,
+            py,
+            ip.r,
+            ip.angle,
+            alpha * 0.9
+          );
+        } else {
+          drawSprite(fxCtx, starSprites4[ip.colorIdx], px, py, ip.r, ip.angle, alpha);
+        }
+      }
+    };
+
+    const drawSpectacle = (dt) => {
+      if (spectacleState.active) {
+        spectacleState.remainingFrames -= dt;
+        spectacleState.spawnAcc += dt;
+
+        if (spectacleState.mode === 'day') {
+          if (spectacleState.spawnAcc >= 1.5 && spectacleParticles.length < 85) {
+            spectacleState.spawnAcc = 0;
+            const isPetal = Math.random() < 0.26;
+            spectacleParticles.push({
+              kind: isPetal ? 'petal' : 'flake',
+              x: Math.random() * (width + 160) - 40,
+              y: -24,
+              vx: -(0.7 + Math.random() * 1.3),
+              vy: (isPetal ? 1.8 : 2.1) + Math.random() * 1.9,
+              r: isPetal ? 5.2 + Math.random() * 3.8 : 6.0 + Math.random() * 7.5,
+              rot: Math.random() * Math.PI * 2,
+              vRot: (Math.random() - 0.5) * 0.07,
+              swayPhase: Math.random() * Math.PI * 2,
+              large: !isPetal && Math.random() < 0.28,
+            });
+          }
+        } else {
+          if (spectacleState.spawnAcc >= 9 && spectacleMeteors.length < 8) {
+            spectacleState.spawnAcc = 0;
+            const speed = 10 + Math.random() * 5;
+            spectacleMeteors.push({
+              x: width * (0.2 + Math.random() * 0.95),
+              y: -20 + Math.random() * height * 0.25,
+              vx: -speed * 0.88,
+              vy: speed * 0.48,
+              len: 95 + Math.random() * 75,
+              life: 0,
+              maxLife: 48 + Math.random() * 18,
+              gold: Math.random() < 0.45,
+            });
+          }
+        }
+
+        if (spectacleState.remainingFrames <= 0) {
+          spectacleState.active = false;
+        }
+      }
+
+      // 更新奇观飘落雪花与红梅花瓣
+      for (let i = spectacleParticles.length - 1; i >= 0; i--) {
+        const sp = spectacleParticles[i];
+        sp.swayPhase += 0.06 * dt;
+        sp.x += (sp.vx + Math.sin(sp.swayPhase) * 0.65) * dt;
+        sp.y += sp.vy * dt;
+        sp.rot += sp.vRot * dt;
+
+        if (sp.y > height + 30 || sp.x < -40) {
+          spectacleParticles.splice(i, 1);
+          continue;
+        }
+
+        const fadeBottom = sp.y > height - 90 ? Math.max(0, (height - sp.y) / 90) : 1;
+        const sprite =
+          sp.kind === 'petal'
+            ? plumPetalSprite
+            : sp.large
+            ? largeSnowSprite
+            : smallSnowSprite;
+        drawSprite(fxCtx, sprite, sp.x, sp.y, sp.r, sp.rot, 0.92 * fadeBottom);
+      }
+
+      // 更新奇观银河流星雨
+      for (let i = spectacleMeteors.length - 1; i >= 0; i--) {
+        const m = spectacleMeteors[i];
+        m.life += dt;
+        if (m.life >= m.maxLife) {
+          spectacleMeteors.splice(i, 1);
+          continue;
+        }
+
+        m.x += m.vx * dt;
+        m.y += m.vy * dt;
+        const p = m.life / m.maxLife;
+        const alpha = Math.sin(p * Math.PI) * 0.95;
+
+        const norm = Math.hypot(m.vx, m.vy) || 1;
+        const tailX = m.x - (m.vx / norm) * m.len;
+        const tailY = m.y - (m.vy / norm) * m.len;
+
+        const grad = fxCtx.createLinearGradient(m.x, m.y, tailX, tailY);
+        grad.addColorStop(0, `rgba(255, 250, 236, ${alpha})`);
+        grad.addColorStop(
+          0.3,
+          m.gold ? `rgba(240, 206, 130, ${alpha * 0.85})` : `rgba(124, 196, 250, ${alpha * 0.85})`
+        );
+        grad.addColorStop(1, 'rgba(124, 196, 250, 0)');
+
+        fxCtx.beginPath();
+        fxCtx.moveTo(m.x, m.y);
+        fxCtx.lineTo(tailX, tailY);
+        fxCtx.strokeStyle = grad;
+        fxCtx.lineWidth = 2.2;
+        fxCtx.lineCap = 'round';
+        fxCtx.stroke();
+
+        drawSprite(fxCtx, goldFlareSprite, m.x, m.y, 7, m.life * 0.08, alpha);
+      }
+    };
+
+    const drawCursorFx = (dt) => {
+      const hasAny =
+        inkBrushTrail.length > 0 ||
+        starRibbonTrail.length > 0 ||
+        trailParticles.length > 0 ||
+        burstParticles.length > 0 ||
+        burstComets.length > 0 ||
+        dayClickBlooms.length > 0 ||
+        inwardParticles.length > 0 ||
+        chargeState.active ||
+        spectacleState.active ||
+        spectacleParticles.length > 0 ||
+        spectacleMeteors.length > 0;
+
+      if (!hasAny) {
+        if (fxHasContent) {
+          fxCtx.clearRect(0, 0, width, height);
+          fxHasContent = false;
+        }
+        return;
+      }
+
+      fxHasContent = true;
+      fxCtx.clearRect(0, 0, width, height);
+      if (!motionEnabled) return;
+
+      drawInkBrushTrail(dt);
+      drawStarRibbonTrail(dt);
+
+      // 拖尾粒子
+      for (let i = trailParticles.length - 1; i >= 0; i--) {
+        const t = trailParticles[i];
+        t.life += dt;
+        if (t.life >= t.maxLife) {
+          trailParticles.splice(i, 1);
+          continue;
+        }
+
+        const p = 1 - t.life / t.maxLife;
+        t.rot += t.vRot * dt;
+
+        if (t.mode === 'day') {
+          t.swayPhase += 0.1 * dt;
+          t.x += (t.vx + Math.sin(t.swayPhase) * 0.3) * dt;
+          t.y += t.vy * dt;
+          if (t.kind === 'ink') {
+            fxCtx.beginPath();
+            fxCtx.arc(t.x, t.y, t.r * p, 0, Math.PI * 2);
+            fxCtx.fillStyle = `rgba(36, 62, 82, ${p * 0.45})`;
+            fxCtx.fill();
+          } else if (t.kind === 'petal') {
+            drawSprite(fxCtx, plumPetalSprite, t.x, t.y, t.r * (0.7 + 0.3 * p), t.rot, p * 0.9);
+          } else {
+            drawSprite(fxCtx, smallSnowSprite, t.x, t.y, t.r * (0.55 + 0.45 * p), t.rot, p * 0.92);
+          }
+        } else {
+          t.twinklePhase += 0.25 * dt;
+          t.x += t.vx * dt;
+          t.y += t.vy * dt;
+          const twinkle = 0.65 + 0.35 * Math.sin(t.twinklePhase);
+          const sprite = t.fourPoint ? starSprites4[t.colorIdx] : starSprites5[t.colorIdx];
+          drawSprite(fxCtx, sprite, t.x, t.y, t.r * (0.5 + 0.55 * p), t.rot, p * twinkle * 0.95);
+        }
+      }
+
+      // 爆开粒子
+      for (let i = burstParticles.length - 1; i >= 0; i--) {
+        const b = burstParticles[i];
+        b.life += dt;
+        if (b.life >= b.maxLife) {
+          burstParticles.splice(i, 1);
+          continue;
+        }
+
+        const p = 1 - b.life / b.maxLife;
+        if (b.mode === 'night') {
+          b.prevX = b.x;
+          b.prevY = b.y;
+        }
+
+        const dragFactor = Math.pow(b.drag, dt);
+        b.vx *= dragFactor;
+        b.vy = b.vy * dragFactor + b.gravity * dt;
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.rot += b.vRot * dt;
+
+        if (b.mode === 'day') {
+          if (b.kind === 'ink') {
+            fxCtx.beginPath();
+            fxCtx.arc(b.x, b.y, b.r * p, 0, Math.PI * 2);
+            fxCtx.fillStyle = `rgba(36, 66, 88, ${p * 0.55})`;
+            fxCtx.fill();
+          } else if (b.kind === 'grain') {
+            fxCtx.beginPath();
+            fxCtx.arc(b.x, b.y, b.r * p, 0, Math.PI * 2);
+            fxCtx.fillStyle = `rgba(255, 255, 255, ${p * 0.95})`;
+            fxCtx.strokeStyle = `rgba(42, 74, 98, ${p * 0.45})`;
+            fxCtx.lineWidth = 0.8;
+            fxCtx.fill();
+            fxCtx.stroke();
+          } else if (b.kind === 'petal') {
+            drawSprite(fxCtx, plumPetalSprite, b.x, b.y, b.r * (0.75 + 0.3 * p), b.rot, p * 0.95);
+          } else {
+            const sprite = b.large ? largeSnowSprite : smallSnowSprite;
+            drawSprite(fxCtx, sprite, b.x, b.y, b.r * (0.62 + 0.42 * p), b.rot, p * 0.98);
+          }
+        } else {
+          const rgb = starPalette[b.colorIdx];
+          fxCtx.beginPath();
+          fxCtx.moveTo(b.prevX, b.prevY);
+          fxCtx.lineTo(b.x, b.y);
+          fxCtx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${p * 0.55})`;
+          fxCtx.lineWidth = b.isSpark ? 1.1 : 1.4;
+          fxCtx.stroke();
+
+          if (b.isSpark) {
+            fxCtx.beginPath();
+            fxCtx.arc(b.x, b.y, b.r * p, 0, Math.PI * 2);
+            fxCtx.fillStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${p * 0.95})`;
+            fxCtx.fill();
+          } else if (b.isFlare) {
+            drawSprite(fxCtx, goldFlareSprite, b.x, b.y, b.r * (0.6 + 0.45 * p), b.rot, p);
+          } else {
+            const sprite = b.fourPoint ? starSprites4[b.colorIdx] : starSprites5[b.colorIdx];
+            drawSprite(fxCtx, sprite, b.x, b.y, b.r * (0.55 + 0.5 * p), b.rot, p);
+          }
+        }
+      }
+
+      // 爆开放射流星尾迹
+      for (let i = burstComets.length - 1; i >= 0; i--) {
+        const cm = burstComets[i];
+        cm.life += dt;
+        if (cm.life >= cm.maxLife) {
+          burstComets.splice(i, 1);
+          continue;
+        }
+        const p = 1 - cm.life / cm.maxLife;
+        const prevX = cm.x;
+        const prevY = cm.y;
+        cm.x += cm.vx * dt;
+        cm.y += cm.vy * dt;
+        const tailX = prevX - cm.vx * 4.5;
+        const tailY = prevY - cm.vy * 4.5;
+
+        const grad = fxCtx.createLinearGradient(cm.x, cm.y, tailX, tailY);
+        grad.addColorStop(0, `rgba(255, 250, 236, ${p})`);
+        grad.addColorStop(1, cm.gold ? 'rgba(240, 206, 130, 0)' : 'rgba(124, 196, 250, 0)');
+        fxCtx.beginPath();
+        fxCtx.moveTo(cm.x, cm.y);
+        fxCtx.lineTo(tailX, tailY);
+        fxCtx.strokeStyle = grad;
+        fxCtx.lineWidth = 1.8;
+        fxCtx.lineCap = 'round';
+        fxCtx.stroke();
+      }
+
+      drawDayClickBlooms(dt);
+      drawChargeVortex(dt);
+      drawSpectacle(dt);
+    };
+
+    const loop = (now) => {
+      if (document.hidden || !motionEnabled) return;
+      const dt = lastFrameTime ? Math.min(2, Math.max(0.5, (now - lastFrameTime) / 16.667)) : 1;
+      lastFrameTime = now;
+      drawBackground(true, dt);
+      drawCursorFx(dt);
+      rafId = requestAnimationFrame(loop);
+    };
+
+    const restart = () => {
+      cancelAnimationFrame(rafId);
+      lastFrameTime = 0;
+      if (motionEnabled && !document.hidden) {
+        rafId = requestAnimationFrame(loop);
+      } else {
+        inkBrushTrail.length = 0;
+        starRibbonTrail.length = 0;
+        trailParticles.length = 0;
+        dayClickBlooms.length = 0;
+        burstParticles.length = 0;
+        burstComets.length = 0;
+        inwardParticles.length = 0;
+        spectacleParticles.length = 0;
+        spectacleMeteors.length = 0;
+        chargeState.active = false;
+        spectacleState.active = false;
+        fxHasContent = false;
+        fxCtx.clearRect(0, 0, width, height);
+        drawBackground(false, 1);
+      }
+    };
+
+    window.addEventListener('resize', () => {
+      resize();
+      if (!motionEnabled) drawBackground(false, 1);
+    });
+
+    window.addEventListener('theme-change', () => {
+      if (!motionEnabled) drawBackground(false, 1);
+    });
+
+    window.addEventListener('motion-change', (e) => {
+      motionEnabled = Boolean(e?.detail?.enabled);
+      restart();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        cancelAnimationFrame(rafId);
+      } else {
+        restart();
+      }
+    });
+
+    resize();
+    restart();
+  })();
+</script> <div class="relative z-10 flex flex-col min-h-screen"> <header id="site-header" data-over-hero="false" class="sticky top-0 z-40 transition-all duration-300 border-b border-[color-mix(in_srgb,var(--accent-gold)_20%,var(--border-ink))] bg-[color-mix(in_srgb,var(--bg-base)_78%,transparent)] backdrop-blur-xl"> <div class="max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4"> <a href="/MyFirstWeb/" class="inline-flex items-center gap-2.5 group shrink-0" aria-label="鹤卿星野 首页"> <span class="seal-stamp inline-flex items-center justify-center font-semibold select-none px-1.5 py-0.5 text-[11px] leading-tight rounded-[3px]" aria-hidden="true"> 鹤卿 </span> <span class="font-serif-ink text-lg font-semibold tracking-wider text-[var(--text-ink)] group-hover:text-[var(--accent-primary)] transition-colors"> 鹤卿星野 </span> </a> <!-- 桌面端导航 --> <nav class="hidden md:flex items-center gap-1.5" aria-label="主导航"> <a href="/MyFirstWeb/" class="relative inline-flex items-center gap-1.5 px-3.5 py-1.5 text-sm rounded-full transition-all text-[var(--text-secondary)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)]">  <span>首页</span> </a><a href="/MyFirstWeb/blog" class="relative inline-flex items-center gap-1.5 px-3.5 py-1.5 text-sm rounded-full transition-all text-[var(--accent-primary)] dark:text-[var(--accent-gold)] font-medium bg-[var(--accent-soft)] border border-[color-mix(in_srgb,var(--accent-gold)_32%,transparent)] shadow-xs" aria-current="page"> <span class="text-[9px] text-[var(--accent-gold)]" aria-hidden="true">✦</span> <span>博客</span> </a><a href="/MyFirstWeb/projects" class="relative inline-flex items-center gap-1.5 px-3.5 py-1.5 text-sm rounded-full transition-all text-[var(--text-secondary)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)]">  <span>项目</span> </a><a href="/MyFirstWeb/moments" class="relative inline-flex items-center gap-1.5 px-3.5 py-1.5 text-sm rounded-full transition-all text-[var(--text-secondary)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)]">  <span>碎碎念</span> </a><a href="/MyFirstWeb/now" class="relative inline-flex items-center gap-1.5 px-3.5 py-1.5 text-sm rounded-full transition-all text-[var(--text-secondary)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)]">  <span>近况</span> </a> </nav> <div class="flex items-center gap-2"> <!-- 鎏金奇观触发按钮：日间唤雪落梅 / 夜间召流星雨 --> <button type="button" data-spectacle-trigger class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full border border-[color-mix(in_srgb,var(--accent-gold)_44%,var(--border-ink))] bg-[var(--accent-gold-soft)] text-xs font-medium text-[var(--accent-gold)] hover:border-[var(--accent-gold)] hover:scale-[1.03] active:scale-95 transition-all cursor-pointer select-none shadow-xs" title="点击召唤天象奇观（日间飞雪红梅 / 夜间银河流星雨）"> <span class="text-[10px]" aria-hidden="true">✦</span> <span class="inline dark:hidden">唤雪</span> <span class="hidden dark:inline">召流星</span> </button> <!-- 全站流光 / 静谧切换 --> <button type="button" data-site-motion-toggle class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-[var(--border-ink)] bg-[var(--bg-paper)] hover:border-[var(--border-strong)] text-xs text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors cursor-pointer select-none" aria-pressed="true" title="开启或暂停全站流光星雪特效"> <span class="w-1.5 h-1.5 rounded-full bg-[var(--accent-gold)]" data-motion-dot></span> <span class="hidden sm:inline" data-motion-label>流光</span> </button> <button type="button" data-theme-toggle class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-ink)] bg-[var(--bg-paper)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-ink)] transition-all cursor-pointer select-none shadow-sm" aria-label="切换水墨素雪日间模式与墨夜星空夜间模式" title="点击切换素雪日间 / 星空夜间（水墨扩散转场）"> <!-- 日间显示：雪晶图标 --> <span class="inline-flex dark:hidden items-center gap-1.5"> <svg class="w-3.5 h-3.5 text-[var(--accent-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"> <path d="M12 2v20M4.93 7l14.14 10M19.07 7L4.93 17"></path> <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"></circle> </svg> <span class="hidden sm:inline">素雪</span> </span> <!-- 夜间显示：弯月星辰图标 --> <span class="hidden dark:inline-flex items-center gap-1.5"> <svg class="w-3.5 h-3.5 text-[var(--accent-gold)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"> <path d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path> <path d="M17 5l.5 1.5L19 7l-1.5.5L17 9l-.5-1.5L15 7l1.5-.5L17 5z" fill="currentColor" stroke="none"></path> </svg> <span class="hidden sm:inline">星空</span> </span> </button> <script>
+  if (!window.__inkThemeBound) {
+    window.__inkThemeBound = true;
+    document.addEventListener('click', (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const btn = target.closest('[data-theme-toggle]');
+      if (!btn) return;
+
+      const root = document.documentElement;
+      const nextIsDark = !root.classList.contains('dark');
+      const applyTheme = () => {
+        root.classList.toggle('dark', nextIsDark);
+        try {
+          localStorage.setItem('theme', nextIsDark ? 'dark' : 'light');
+        } catch {}
+        window.dispatchEvent(
+          new CustomEvent('theme-change', { detail: { theme: nextIsDark ? 'dark' : 'light' } })
+        );
+      };
+
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!document.startViewTransition || reduced) {
+        applyTheme();
+        return;
+      }
+
+      const rect = btn.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const endRadius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y)
+      );
+
+      const transition = document.startViewTransition(() => {
+        applyTheme();
+      });
+
+      transition.ready.then(() => {
+        document.documentElement.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${endRadius}px at ${x}px ${y}px)`,
+            ],
+          },
+          {
+            duration: 560,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            pseudoElement: '::view-transition-new(root)',
+          }
+        );
+      });
+    });
+  }
+</script> <!-- 移动端菜单按钮 --> <button type="button" id="mobile-menu-btn" class="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-full border border-[var(--border-ink)] text-[var(--text-secondary)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer" aria-expanded="false" aria-controls="mobile-nav-panel" aria-label="展开导航菜单"> <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"> <path d="M4 7h16M4 12h16M4 17h16"></path> </svg> </button> </div> </div> <!-- 顶栏底部双色鎏金星辉细线 --> <div id="header-gold-rule" class="h-[1px] w-full transition-opacity duration-300 opacity-75" style="background: linear-gradient(90deg, transparent 0%, var(--accent-gold) 30%, var(--accent-primary) 55%, var(--accent-gold) 80%, transparent 100%);" aria-hidden="true"></div> <!-- 移动端折叠导航 --> <nav id="mobile-nav-panel" class="hidden md:hidden border-t border-[var(--border-ink)] bg-[var(--bg-base)] px-5 py-3 space-y-1" aria-label="移动端主导航"> <a href="/MyFirstWeb/" class="block px-3 py-2 rounded-lg text-sm transition-colors text-[var(--text-secondary)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)]"> 首页 </a><a href="/MyFirstWeb/blog" class="block px-3 py-2 rounded-lg text-sm transition-colors text-[var(--accent-primary)] font-medium bg-[var(--accent-soft)]" aria-current="page"> 博客 </a><a href="/MyFirstWeb/projects" class="block px-3 py-2 rounded-lg text-sm transition-colors text-[var(--text-secondary)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)]"> 项目 </a><a href="/MyFirstWeb/moments" class="block px-3 py-2 rounded-lg text-sm transition-colors text-[var(--text-secondary)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)]"> 碎碎念 </a><a href="/MyFirstWeb/now" class="block px-3 py-2 rounded-lg text-sm transition-colors text-[var(--text-secondary)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)]"> 近况 </a> </nav> </header> <script>
+  (() => {
+    const btn = document.getElementById('mobile-menu-btn');
+    const panel = document.getElementById('mobile-nav-panel');
+    if (btn && panel) {
+      btn.addEventListener('click', () => {
+        const isHidden = panel.classList.toggle('hidden');
+        btn.setAttribute('aria-expanded', String(!isHidden));
+      });
+    }
+
+    const motionBtn = document.querySelector('[data-site-motion-toggle]');
+    const spectacleBtn = document.querySelector('[data-spectacle-trigger]');
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let enabled = !reduced;
+    try {
+      const saved = localStorage.getItem('site-motion');
+      if (saved === 'off') enabled = false;
+      if (saved === 'on') enabled = true;
+    } catch {}
+
+    const syncUI = () => {
+      if (!motionBtn) return;
+      motionBtn.setAttribute('aria-pressed', String(enabled));
+      const label = motionBtn.querySelector('[data-motion-label]');
+      const dot = motionBtn.querySelector('[data-motion-dot]');
+      if (label) label.textContent = enabled ? '流光' : '静谧';
+      if (dot) dot.classList.toggle('opacity-30', !enabled);
+    };
+
+    syncUI();
+
+    if (motionBtn) {
+      motionBtn.addEventListener('click', () => {
+        enabled = !enabled;
+        try {
+          localStorage.setItem('site-motion', enabled ? 'on' : 'off');
+        } catch {}
+        syncUI();
+        window.dispatchEvent(new CustomEvent('motion-change', { detail: { enabled } }));
+      });
+    }
+
+    window.addEventListener('motion-change', (e) => {
+      enabled = Boolean(e?.detail?.enabled);
+      syncUI();
+    });
+
+    if (spectacleBtn) {
+      spectacleBtn.addEventListener('click', () => {
+        window.dispatchEvent(new CustomEvent('trigger-spectacle'));
+      });
+    }
+  })();
+
+  (() => {
+    const header = document.getElementById('site-header');
+    const rule = document.getElementById('header-gold-rule');
+    if (!header || header.getAttribute('data-over-hero') !== 'true') return;
+
+    const updateHeader = () => {
+      const scrolled = window.scrollY > 24;
+      header.classList.toggle('bg-transparent', !scrolled);
+      header.classList.toggle('border-transparent', !scrolled);
+      header.classList.toggle('bg-[color-mix(in_srgb,var(--bg-base)_80%,transparent)]', scrolled);
+      header.classList.toggle('backdrop-blur-xl', scrolled);
+      header.classList.toggle('border-[color-mix(in_srgb,var(--accent-gold)_20%,var(--border-ink))]', scrolled);
+      if (rule) {
+        rule.classList.toggle('opacity-0', !scrolled);
+        rule.classList.toggle('opacity-75', scrolled);
+      }
+    };
+
+    updateHeader();
+    window.addEventListener('scroll', updateHeader, { passive: true });
+  })();
+</script>  <main class="flex-1 w-full max-w-6xl mx-auto px-5 sm:px-8 pt-8 sm:pt-12">  <article class="max-w-5xl mx-auto"> <!-- 顶部文章画卷元信息卡片 --> <header class="celestial-card luxury-card rounded-2xl overflow-hidden mb-8"> <!-- 四隅传统中式回纹鎏金角饰（零 JS、纯绝对定位） --><div class="pointer-events-none absolute inset-0 z-20" aria-hidden="true"> <svg class="ornate-corner-svg absolute top-2 left-2 text-[var(--accent-gold)] opacity-45 transition-all duration-300 w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35"> <path d="M2 14V2h12M6 10V6h4"></path> </svg> <svg class="ornate-corner-svg absolute top-2 right-2 text-[var(--accent-gold)] opacity-45 transition-all duration-300 w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35"> <path d="M22 14V2H10M18 10V6h-4"></path> </svg> <svg class="ornate-corner-svg absolute bottom-2 left-2 text-[var(--accent-gold)] opacity-45 transition-all duration-300 w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35"> <path d="M2 10v12h12M6 14v4h4"></path> </svg> <svg class="ornate-corner-svg absolute bottom-2 right-2 text-[var(--accent-gold)] opacity-45 transition-all duration-300 w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35"> <path d="M22 10v12H10M18 14v4h-4"></path> </svg> </div> <div class="cover-frame relative h-44 sm:h-56 overflow-hidden"> <img src="/MyFirstWeb/images/covers/cover-sparse-flow.jpg" alt="深入理解 iOS RunLoop：底层结构、Mode 切换与运行流程" class="w-full h-full object-cover"> <div class="pointer-events-none absolute -inset-[2px]" style="background: linear-gradient(to top, var(--bg-paper-solid) 4%, color-mix(in srgb, var(--bg-paper-solid) 45%, transparent) 55%, rgba(6, 10, 20, 0.25) 100%);"></div> </div> <div class="px-6 sm:px-9 pb-7 sm:pb-8 relative z-10 pt-3"> <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] mb-4"> <a href="/MyFirstWeb/blog" class="hover:text-[var(--accent-primary)] transition-colors">博客</a> <span aria-hidden="true">/</span> <a href="/MyFirstWeb/categories/iOS%E5%BA%95%E5%B1%82" class="px-2.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-primary)] font-medium hover:opacity-85 transition-opacity"> iOS底层 </a> </div> <h1 class="font-serif-ink text-2xl sm:text-4xl font-semibold leading-snug tracking-wide text-[var(--text-ink)]"> 深入理解 iOS RunLoop：底层结构、Mode 切换与运行流程 </h1> <p class="mt-3 text-base text-[var(--text-secondary)] leading-relaxed max-w-3xl"> 从 NSRunLoop 与 CFRunLoop 源码出发，详解 RunLoop 与线程的一一对应关系、Mode/Source/Observer/Timer 底层结构体，以及完整的休眠与唤醒循环流程。 </p> <div class="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--text-muted)]"> <time datetime="2026-11-23T00:00:00.000Z">发布于 2026年11月23日</time>  <span>约 1751 字</span> <span>预计阅读 6 分钟</span> </div> <div class="mt-4 flex flex-wrap items-center gap-2"> <a href="/MyFirstWeb/tags/iOS" class="px-2.5 py-0.5 rounded-full text-xs border border-[var(--border-ink)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] transition-colors">
+# iOS </a><a href="/MyFirstWeb/tags/Objective-C" class="px-2.5 py-0.5 rounded-full text-xs border border-[var(--border-ink)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] transition-colors">
+# Objective-C </a><a href="/MyFirstWeb/tags/RunLoop" class="px-2.5 py-0.5 rounded-full text-xs border border-[var(--border-ink)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] transition-colors">
+# RunLoop </a><a href="/MyFirstWeb/tags/%E5%BA%95%E5%B1%82%E5%8E%9F%E7%90%86" class="px-2.5 py-0.5 rounded-full text-xs border border-[var(--border-ink)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] transition-colors">
+# 底层原理 </a> </div> </div> </header> <div class="flex items-center gap-3 my-6 select-none mb-8" aria-hidden="true"> <div class="h-[1px] flex-1 opacity-60" style="background: linear-gradient(90deg, transparent 0%, var(--accent-primary) 55%, var(--accent-gold) 100%);"></div> <!-- 左侧祥云卷草纹 --> <svg class="w-8 h-3 text-[var(--accent-gold)] opacity-75 shrink-0" viewBox="0 0 40 14" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"> <path d="M2 7h14c4 0 5-4 9-4 3 0 4.5 2 4.5 4s-1.5 4-4.5 4c-2.2 0-3.2-1.4-3.2-2.6 0-1.1.9-1.9 2-1.9 1 0 1.6.7 1.6 1.4"></path> </svg> <!-- 居中鎏金菱形星雪徽 --> <span class="relative inline-flex items-center justify-center w-6 h-6 rotate-45 border border-[color-mix(in_srgb,var(--accent-gold)_55%,transparent)] bg-[var(--accent-gold-soft)] rounded-[3px]"> <span class="-rotate-45 flex items-center justify-center">  <svg class="w-3.5 h-3.5 text-[var(--accent-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"> <path d="M12 2v20M4.93 7l14.14 10M19.07 7L4.93 17"></path> </svg>  </span> </span> <!-- 右侧镜像祥云卷草纹 --> <svg class="w-8 h-3 text-[var(--accent-gold)] opacity-75 shrink-0 -scale-x-100" viewBox="0 0 40 14" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"> <path d="M2 7h14c4 0 5-4 9-4 3 0 4.5 2 4.5 4s-1.5 4-4.5 4c-2.2 0-3.2-1.4-3.2-2.6 0-1.1.9-1.9 2-1.9 1 0 1.6.7 1.6 1.4"></path> </svg> <div class="h-[1px] flex-1 opacity-60" style="background: linear-gradient(90deg, var(--accent-gold) 0%, var(--accent-primary) 45%, transparent 100%);"></div> </div> <!-- 正文双栏：主阅读磨砂纸壳 + 桌面端右侧吸顶悬浮目录 --> <div class="lg:grid lg:grid-cols-[minmax(0,1fr)_220px] lg:gap-10"> <div class="min-w-0"> <div class="lg:hidden"> <details class="lg:hidden mb-8 paper-card rounded-lg px-4 py-3 text-sm"><summary class="cursor-pointer font-serif-ink font-semibold text-[var(--text-ink)] select-none">
+文章目录（13 节）
+</summary><ul class="mt-3 space-y-1.5 border-t border-[var(--border-ink)] pt-3"><li class><a href="#一认识runloop" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">一、认识Runloop</a></li><li class><a href="#二runloop底层" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">二、Runloop底层</a></li><li class="pl-4"><a href="#runloop代码层级" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">Runloop代码层级</a></li><li class="pl-4"><a href="#runloop入口" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">Runloop入口</a></li><li class="pl-4"><a href="#runloop与线程" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">Runloop与线程</a></li><li class><a href="#runloop底层结构" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">Runloop底层结构</a></li><li class="pl-4"><a href="#cfrunloopref" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">CFRunLoopRef</a></li><li class="pl-4"><a href="#cfrunloopmoderef" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">CFRunLoopModeRef</a></li><li class="pl-4"><a href="#cfrunloopsourceref" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">CFRunLoopSourceRef</a></li><li class="pl-4"><a href="#cfrunloopobserverref" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">CFRunLoopObserverRef</a></li><li class="pl-4"><a href="#cfrunlooptimerref" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">CFRunLoopTimerRef</a></li><li class><a href="#runloop的mode" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">RunLoop的Mode</a></li><li class><a href="#runloop运行流程" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">RunLoop运行流程</a></li></ul></details><aside class="hidden lg:block"><div class="sticky top-24 pl-5 border-l border-[var(--border-ink)]"><p class="font-serif-ink text-xs font-semibold tracking-widest uppercase text-[var(--text-muted)] mb-3">
+目录索引
+</p><nav aria-label="文章目录"><ul class="space-y-1.5 text-[13px] leading-relaxed" data-toc-list><li class><a href="#一认识runloop" data-toc-link="一认识runloop" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">一、认识Runloop</a></li><li class><a href="#二runloop底层" data-toc-link="二runloop底层" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">二、Runloop底层</a></li><li class="pl-3.5"><a href="#runloop代码层级" data-toc-link="runloop代码层级" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">Runloop代码层级</a></li><li class="pl-3.5"><a href="#runloop入口" data-toc-link="runloop入口" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">Runloop入口</a></li><li class="pl-3.5"><a href="#runloop与线程" data-toc-link="runloop与线程" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">Runloop与线程</a></li><li class><a href="#runloop底层结构" data-toc-link="runloop底层结构" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">Runloop底层结构</a></li><li class="pl-3.5"><a href="#cfrunloopref" data-toc-link="cfrunloopref" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">CFRunLoopRef</a></li><li class="pl-3.5"><a href="#cfrunloopmoderef" data-toc-link="cfrunloopmoderef" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">CFRunLoopModeRef</a></li><li class="pl-3.5"><a href="#cfrunloopsourceref" data-toc-link="cfrunloopsourceref" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">CFRunLoopSourceRef</a></li><li class="pl-3.5"><a href="#cfrunloopobserverref" data-toc-link="cfrunloopobserverref" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">CFRunLoopObserverRef</a></li><li class="pl-3.5"><a href="#cfrunlooptimerref" data-toc-link="cfrunlooptimerref" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">CFRunLoopTimerRef</a></li><li class><a href="#runloop的mode" data-toc-link="runloop的mode" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">RunLoop的Mode</a></li><li class><a href="#runloop运行流程" data-toc-link="runloop运行流程" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">RunLoop运行流程</a></li></ul></nav></div></aside><script>
+  (() => {
+    const links = Array.from(document.querySelectorAll('[data-toc-link]'));
+    if (links.length === 0) return;
+
+    const map = new Map();
+    for (const link of links) {
+      const slug = link.getAttribute('data-toc-link');
+      if (slug) map.set(slug, link);
+    }
+
+    const targets = Array.from(map.keys())
+      .map((slug) => document.getElementById(slug))
+      .filter((el) => el !== null);
+
+    if (targets.length === 0) return;
+
+    const setActive = (slug) => {
+      for (const [key, el] of map.entries()) {
+        if (key === slug) {
+          el.classList.add('text-[var(--accent-primary)]', 'font-medium');
+          el.classList.remove('text-[var(--text-muted)]');
+        } else {
+          el.classList.remove('text-[var(--accent-primary)]', 'font-medium');
+          el.classList.add('text-[var(--text-muted)]');
+        }
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0 && visible[0].target.id) {
+          setActive(visible[0].target.id);
+        }
+      },
+      { rootMargin: '-90px 0px -65% 0px', threshold: 0.1 }
+    );
+
+    targets.forEach((t) => observer.observe(t));
+  })();
+</script> </div> <div class="reading-glass-shell rounded-2xl px-5 py-7 sm:px-9 sm:py-10"> <div class="prose-ink" id="article-content">  <h2 id="一认识runloop">一、认识Runloop</h2>
+<p><strong>1. 什么是Runloop</strong></p>
+<p>一般来说，一个线程一次只能执行一个任务，执行完成后线程就会退出。而Runloop让线程能随时处理事件但并不退出；</p>
+<p>实现这种模型的关键点在于：管理事件/消息，让线程在没有处理消息时休眠以避免资源占用、在有消息到来时立刻被唤醒。</p>
+<p><strong>2.Runloop作用</strong></p>
+<ol>
+<li>保持程序持续运行：主线程的runloop保证了主线程不会被销毁，也保证了程序的持续运行</li>
+<li>处理APP中的各种事件(如：触摸事件、定时事件、Selector事件)</li>
+<li>节省CPU资源，提高程序性能</li>
+</ol>
+<h2 id="二runloop底层">二、Runloop底层</h2>
+<h3 id="runloop代码层级">Runloop代码层级</h3>
+<ol>
+<li><code>NSRunloop</code>:最上层的NSRunloop层是对<code>CFRunloop</code>的一个封装；</li>
+<li><code>CFRunloop</code>:真正干事的一层；</li>
+<li><code>系统层</code>:低层实现用到GCD，mach kernel(是苹果的内核，比如runloop的睡眠与唤醒就是其来实现)；</li>
+</ol>
+<h3 id="runloop入口">Runloop入口</h3>
+<p>在OC代码中，Runloop是由系统默认开启的</p>
+<pre class="astro-code astro-code-themes github-light tokyo-night" style="background-color:#fff;--shiki-dark-bg:#1a1b26;color:#24292e;--shiki-dark:#a9b1d6; overflow-x: auto;" tabindex="0" data-language="objc"><code><span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">int</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> main</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">int</span><span style="color:#E36209;--shiki-dark:#E0AF68"> argc</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> char</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#E36209;--shiki-dark:#E0AF68"> argv</span><span style="color:#24292E;--shiki-dark:#9ABDF5">[])</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> {</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">  @autoreleasepool {</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    return</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> UIAppicationMain</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">argc</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#7AA2F7"> argv</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> nil</span><span style="color:#24292E;--shiki-dark:#89DDFF">, </span><span style="color:#005CC5;--shiki-dark:#0DB9D7">NSStringFromClass</span><span style="color:#24292E;--shiki-dark:#9ABDF5">([</span><span style="color:#24292E;--shiki-dark:#7AA2F7">AppDelegate </span><span style="color:#005CC5;--shiki-dark:#0DB9D7">class</span><span style="color:#24292E;--shiki-dark:#9ABDF5">]))</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">  }</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span></span></code></pre>
+<p>观察CFRunloopRun源码，可以发现就是一个<code>do...while</code>循环</p>
+<pre class="astro-code astro-code-themes github-light tokyo-night" style="background-color:#fff;--shiki-dark-bg:#1a1b26;color:#24292e;--shiki-dark:#a9b1d6; overflow-x: auto;" tabindex="0" data-language="objc"><code><span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> CFRunLoopRun</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> {    </span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">/* DOES CALLOUT */</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    int32_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> result</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    do</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> {</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">        result </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> CFRunLoopRunSpecific</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">CFRunLoopGetCurrent</span><span style="color:#24292E;--shiki-dark:#9ABDF5">()</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#005CC5;--shiki-dark:#E0AF68"> kCFRunLoopDefaultMode</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> 1.0</span><span style="color:#D73A49;--shiki-dark:#F7768E">e</span><span style="color:#005CC5;--shiki-dark:#FF9E64">10</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> false</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">        CHECK_FOR_FORK</span><span style="color:#24292E;--shiki-dark:#9ABDF5">()</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    } </span><span style="color:#D73A49;--shiki-dark:#BB9AF7">while</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#005CC5;--shiki-dark:#E0AF68">kCFRunLoopRunStopped</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> !=</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> result </span><span style="color:#D73A49;--shiki-dark:#BB9AF7">&#x26;&#x26;</span><span style="color:#005CC5;--shiki-dark:#E0AF68"> kCFRunLoopRunFinished</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> !=</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> result)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span></span>
+<span class="line"></span></code></pre>
+<h3 id="runloop与线程">Runloop与线程</h3>
+<p>不能直接创建Runloop，它只提供了两个自动获取的函数：<code>CFRunloopGetMain()</code>和<code>CFRunLoopGetCurrent()</code></p>
+<p>内部逻辑大致情况：</p>
+<pre class="astro-code astro-code-themes github-light tokyo-night" style="background-color:#fff;--shiki-dark-bg:#1a1b26;color:#24292e;--shiki-dark:#a9b1d6; overflow-x: auto;" tabindex="0" data-language="objc"><code><span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 获得当前线程的RunLoop对象，内部调用_CFRunLoopGet0函数</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#A9B1D6">CFRunLoopRef </span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">CFRunLoopGetCurrent</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> {</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">    CHECK_FOR_FORK</span><span style="color:#24292E;--shiki-dark:#9ABDF5">()</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFRunLoopRef rl </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (CFRunLoopRef)</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">_CFGetTSD</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">__CFTSDKeyRunLoop</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    if</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (rl) </span><span style="color:#D73A49;--shiki-dark:#BB9AF7">return</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> rl</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    return</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> _CFRunLoopGet0</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">pthread_self</span><span style="color:#24292E;--shiki-dark:#9ABDF5">())</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 查看_CFRunLoopGet0方法</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#A9B1D6">CF_EXPORT CFRunLoopRef </span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">_CFRunLoopGet0</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">pthread_t</span><span style="color:#E36209;--shiki-dark:#E0AF68"> t</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> {</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 如果为空则t设置为主线程</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    if</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">pthread_equal</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">t</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#005CC5;--shiki-dark:#E0AF68"> kNilPthreadT</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)) {</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    t </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> pthread_main_thread_np</span><span style="color:#24292E;--shiki-dark:#9ABDF5">()</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    }</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">    __CFLock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#89DDFF">&#x26;</span><span style="color:#24292E;--shiki-dark:#7AA2F7">loopsLock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 如果不存在runloop，则创建</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    if</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">!</span><span style="color:#24292E;--shiki-dark:#9ABDF5">__CFRunLoops) {</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">        __CFUnlock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#89DDFF">&#x26;</span><span style="color:#24292E;--shiki-dark:#7AA2F7">loopsLock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFMutableDictionaryRef dict </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> CFDictionaryCreateMutable</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#005CC5;--shiki-dark:#E0AF68">kCFAllocatorSystemDefault</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> 0</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> NULL</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> &#x26;</span><span style="color:#005CC5;--shiki-dark:#E0AF68">kCFTypeDictionaryValueCallBacks</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 根据传入的主线程获取主线程对应的RunLoop</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFRunLoopRef mainLoop </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> __CFRunLoopCreate</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">pthread_main_thread_np</span><span style="color:#24292E;--shiki-dark:#9ABDF5">())</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 保存主线程 将主线程-key和RunLoop-Value保存到字典中</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">    CFDictionarySetValue</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">dict</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> pthreadPointer</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">pthread_main_thread_np</span><span style="color:#24292E;--shiki-dark:#9ABDF5">())</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#7AA2F7"> mainLoop</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    if</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">!</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">OSAtomicCompareAndSwapPtrBarrier</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#005CC5;--shiki-dark:#FF9E64">NULL</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#7AA2F7"> dict</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#D73A49;--shiki-light-font-style:inherit;--shiki-dark:#9D7CD8;--shiki-dark-font-style:italic"> volatile</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#D73A49;--shiki-dark:#89DDFF">&#x26;</span><span style="color:#24292E;--shiki-dark:#7AA2F7">__CFRunLoops</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)) {</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">        CFRelease</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">dict</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    }</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">    CFRelease</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">mainLoop</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">        __CFLock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#89DDFF">&#x26;</span><span style="color:#24292E;--shiki-dark:#7AA2F7">loopsLock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    }</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    </span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 从字典里面拿，将线程作为key从字典里获取一个loop</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFRunLoopRef loop </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (CFRunLoopRef)</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">CFDictionaryGetValue</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">__CFRunLoops</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> pthreadPointer</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">t</span><span style="color:#24292E;--shiki-dark:#9ABDF5">))</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">    __CFUnlock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#89DDFF">&#x26;</span><span style="color:#24292E;--shiki-dark:#7AA2F7">loopsLock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    </span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 如果loop为空，则创建一个新的loop，所以runloop会在第一次获取的时候创建</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    if</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">!</span><span style="color:#24292E;--shiki-dark:#9ABDF5">loop) {  </span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFRunLoopRef newLoop </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> __CFRunLoopCreate</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">t</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">        __CFLock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#89DDFF">&#x26;</span><span style="color:#24292E;--shiki-dark:#7AA2F7">loopsLock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    loop </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (CFRunLoopRef)</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">CFDictionaryGetValue</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">__CFRunLoops</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> pthreadPointer</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">t</span><span style="color:#24292E;--shiki-dark:#9ABDF5">))</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    </span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 创建好之后，以线程为key runloop为value，一对一存储在字典中，下次获取的时候，则直接返回字典内的runloop</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    if</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">!</span><span style="color:#24292E;--shiki-dark:#9ABDF5">loop) { </span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">        CFDictionarySetValue</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">__CFRunLoops</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> pthreadPointer</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">t</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#7AA2F7"> newLoop</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">        loop </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> newLoop</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    }</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">        // do not release run loops inside the loopsLock, because CFRunLoopDeallocate may end up taking it</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">        __CFUnlock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#89DDFF">&#x26;</span><span style="color:#24292E;--shiki-dark:#7AA2F7">loopsLock</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    //线程结束是销毁loop</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">    CFRelease</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">newLoop</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    }</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 如果传入线程和当前线程相同</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    if</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">pthread_equal</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">t</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> pthread_self</span><span style="color:#24292E;--shiki-dark:#9ABDF5">())) {</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">        // 注册一个回调，当线程销毁时，顺便也销毁对应的RunLoop</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">        _CFSetTSD</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">__CFTSDKeyRunLoop</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#7AA2F7">loop</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> NULL</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">        if</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#005CC5;--shiki-dark:#FF9E64">0</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> ==</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> _CFGetTSD</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">__CFTSDKeyRunLoopCntr</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)) {</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">            _CFSetTSD</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">__CFTSDKeyRunLoopCntr</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#24292E;--shiki-dark:#7AA2F7">PTHREAD_DESTRUCTOR_ITERATIONS</span><span style="color:#D73A49;--shiki-dark:#89DDFF">-</span><span style="color:#005CC5;--shiki-dark:#FF9E64">1</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">))</span><span style="color:#24292E;--shiki-dark:#7AA2F7">__CFFinalizeRunLoop</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">        }</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    }</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    return</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> loop</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span></span>
+<span class="line"></span></code></pre>
+<p>我们可以看出线程与Runloop之间是一一对应的，他们存在一个字典中，所以我们创建子线程runloop时只需要在子线程获取当前线程的Runloop对象[SNRunloop currentRunloop];</p>
+<p>当通过调用<code>[NSRunLoop currentRunLoop]</code>;方法获取RunLoop时，会先看一下字典里有没有子线程对应的RunLoop，如果有则直接返回RunLoop，如果没有则会创建一个，并将与之对应的子线程存入字典中。当线程结束时，RunLoop会被销毁。</p>
+<p>runloop与线程的关系：</p>
+<ol>
+<li>每条线程都有唯一与之对应的Runloop对象</li>
+<li>Runloop保存在一个全局Dictionary里，线程作为key，Runloop作为value</li>
+<li>主线程的Runloop自动创建好了，子线程的Runloop需要主动创建</li>
+<li>Runloop在第一次获取时创建，在线程结束时销毁</li>
+</ol>
+<h2 id="runloop底层结构">Runloop底层结构</h2>
+<h3 id="cfrunloopref">CFRunLoopRef</h3>
+<pre class="astro-code astro-code-themes github-light tokyo-night" style="background-color:#fff;--shiki-dark-bg:#1a1b26;color:#24292e;--shiki-dark:#a9b1d6; overflow-x: auto;" tabindex="0" data-language="objc"><code><span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">typedef</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> struct</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> __CFRunLoop </span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> CFRunLoopRef</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">struct</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> __CFRunLoop</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">{</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // CoreFoundation 中的 runtime 基础信息</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFRuntimeBase _base</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 针对获取 mode 列表操作的锁</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    pthread_mutex_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _lock</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> /* locked for accessing mode list */</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 唤醒端口</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    __CFPort _wakeUpPort</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">  // used for CFRunLoopWakeUp</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 是否使用过</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">    Boolean</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _unused</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // runloop 运行会重置的一个数据结构</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-light-font-style:inherit;--shiki-dark:#9D7CD8;--shiki-dark-font-style:italic">    volatile</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _per_run_data </span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#9ABDF5">_perRunData</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> // reset for runs of the run loop</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // runloop 所对应线程</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    pthread_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _pthread</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    uint32_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _winthread</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 存放 common mode 的集合</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFMutableSetRef _commonModes</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 存放 common mode item 的集合</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFMutableSetRef _commonModeItems</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // runloop 当前所在 mode</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFRunLoopModeRef _currentMode</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 存放 mode 的集合</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFMutableSetRef _modes</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    </span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // runloop 内部 block 链表表头指针</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    struct</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _block_item </span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#9ABDF5">_blocks_head</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // runloop 内部 block 链表表尾指针</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    struct</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _block_item </span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#9ABDF5">_blocks_tail</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 运行时间点</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFAbsoluteTime _runTime</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 休眠时间点</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFAbsoluteTime _sleepTime</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFTypeRef _counterpart</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 每次 RunLoop 运行后会重置</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">typedef</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> struct</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> _per_run_data</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">{</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    uint32_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> a</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    uint32_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> b</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    uint32_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> stopped</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">   // runloop 是否停止</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    uint32_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> ignoreWakeUps</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> // runloop 是否已唤醒</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> _per_run_data</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 链表节点</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">struct</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> _block_item</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">{</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 指向下一个 _block_item</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    struct</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _block_item </span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#9ABDF5">_next</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 要么是 string 类型，要么是集合类型，也就是说一个 block 可能对应单个或多个 mode</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFTypeRef _mode</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> // CFString or CFSet</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 存放的真正要执行的 block</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    void</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#89DDFF">^</span><span style="color:#24292E;--shiki-dark:#7AA2F7">_block</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#A9B1D6">}</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span></code></pre>
+<p>可以看出RunLoop是一个结构体对象，其中主要的变量：</p>
+<p><code>CFRunLoopModeRef _currentMode</code>:runloop当前所在的mode</p>
+<p><code>CFMutableSetRef _modes</code>:存放mode的集合</p>
+<ul>
+<li>
+<p>Runloop可以有多个mode对象</p>
+</li>
+<li>
+<p>Runloop在同一时间只能且必须在某一种特定的Mode下面Run，更换Mode时，必须要停止当前的Loop，然后重启新的Loop，重启的意思是退出当前的while循环，然后重新设置一个新的while</p>
+</li>
+</ul>
+<h3 id="cfrunloopmoderef">CFRunLoopModeRef</h3>
+<p>CFRunLoopModeRef是指向__CFRunLoopMode结构体的指针，结构体源码</p>
+<pre class="astro-code astro-code-themes github-light tokyo-night" style="background-color:#fff;--shiki-dark-bg:#1a1b26;color:#24292e;--shiki-dark:#a9b1d6; overflow-x: auto;" tabindex="0" data-language="objc"><code><span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">typedef</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> struct</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> __CFRunLoopMode </span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#A9B1D6">CFRunLoopModeRef</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">struct</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> __CFRunLoopMode</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">{</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // CoreFoundation 中的 runtime 基础信息</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFRuntimeBase _base</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 互斥锁，加锁前需要 runloop 先加锁</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    pthread_mutex_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _lock</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> /* must have the run loop locked before locking this */</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // mode 的名称</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFStringRef _name</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // mode 是否停止</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">    Boolean</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _stopped</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    char</span><span style="color:#E36209;--shiki-dark:#C0CAF5"> _padding</span><span style="color:#24292E;--shiki-dark:#9ABDF5">[</span><span style="color:#005CC5;--shiki-dark:#FF9E64">3</span><span style="color:#24292E;--shiki-dark:#9ABDF5">]</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // source0</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFMutableSetRef _sources0</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // source1</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFMutableSetRef _sources1</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // observers</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFMutableArrayRef _observers</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // timers</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFMutableArrayRef _timers</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFMutableDictionaryRef _portToV1SourceMap</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // port 的集合</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    __CFPortSet _portSet</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // observer 的 mask</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFIndex _observerMask</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 如果定义了 GCD 定时器</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">#</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">if</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> USE_DISPATCH_SOURCE_FOR_TIMERS</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // GCD 定时器</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">    dispatch_source_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _timerSource</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 队列</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">    dispatch_queue_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _queue</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 当 GCD 定时器触发时设置为 true</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">    Boolean</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _timerFired</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> // set to true by the source when a timer has fired</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">    Boolean</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _dispatchTimerArmed</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">#</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">endif</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 如果使用 MK_TIMER</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">#</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">if</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> USE_MK_TIMER_TOO</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // MK_TIMER 的 port</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">    mach_port_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _timerPort</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">    Boolean</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _mkTimerArmed</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">#</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">endif</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">#</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">if</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> DEPLOYMENT_TARGET_WINDOWS</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    DWORD _msgQMask</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    void</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#7AA2F7">_msgPump</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">#</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">endif</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 定时器软临界点</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    uint64_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _timerSoftDeadline</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> /* TSR */</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 定时器硬临界点</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    uint64_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _timerHardDeadline</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> /* TSR */</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span>
+<span class="line"></span></code></pre>
+<p>可以发现mode包含_sources0, _sources1两个集合和 _observers, _timers两个数组</p>
+<p>一个mode可以包含多种items模式</p>
+<h3 id="cfrunloopsourceref">CFRunLoopSourceRef</h3>
+<p><code>CFRunLoopSourceRef</code>是事件源（输入源），其分为<code>source0</code>和<code>source1</code>两个。</p>
+<ul>
+<li><code>source0</code>：处理App内部事件，App自己负责管理（触发），如<code>UIEvent</code>，<code>CFSocket</code>等；</li>
+<li><code>source1</code>：由Runloop和内核管理，<code>mach port</code>驱动，如CFMachPort（轻量级的进程间通信的方式，NSPort就是对它的封装，还有Runloop的睡眠和唤醒就是通过它来做的），<code>CFMessagePort</code>；</li>
+</ul>
+<pre class="astro-code astro-code-themes github-light tokyo-night" style="background-color:#fff;--shiki-dark-bg:#1a1b26;color:#24292e;--shiki-dark:#a9b1d6; overflow-x: auto;" tabindex="0" data-language="objc"><code><span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">typedef</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> struct</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> __CFRunLoopSource </span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> CFRunLoopSourceRef</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">struct</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> __CFRunLoopSource</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">{</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // CoreFoundation 中的 runtime 基础信息</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFRuntimeBase _base</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    uint32_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _bits</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 互斥锁</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    pthread_mutex_t</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> _lock</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // source 的优先级，值为小，优先级越高</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFIndex _order</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> /* immutable */</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // runloop 集合</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFMutableBagRef _runLoops</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 一个联合体，说明 source 要么为 source0，要么为 source1</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    union</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> {</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">        CFRunLoopSourceContext version0</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">  /* immutable, except invalidation */</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">        CFRunLoopSourceContext1 version1</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> /* immutable, except invalidation */</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    } _context</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">typedef</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> struct</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> {</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    CFIndex version</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // source 的信息</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">  info</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-light-font-style:inherit;--shiki-dark:#9D7CD8;--shiki-dark-font-style:italic">    const</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#9ABDF5">retain)(</span><span style="color:#D73A49;--shiki-light-font-style:inherit;--shiki-dark:#9D7CD8;--shiki-dark-font-style:italic">const</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">info)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    void</span><span style="color:#24292E;--shiki-dark:#9ABDF5">    (</span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#7AA2F7">release</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#D73A49;--shiki-light-font-style:inherit;--shiki-dark:#9D7CD8;--shiki-dark-font-style:italic">const</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">info)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">    CFStringRef</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#7AA2F7">copyDescription</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#D73A49;--shiki-light-font-style:inherit;--shiki-dark:#9D7CD8;--shiki-dark-font-style:italic">const</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">info)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // 判断 source 相等的函数</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">    Boolean</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#7AA2F7">equal</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#D73A49;--shiki-light-font-style:inherit;--shiki-dark:#9D7CD8;--shiki-dark-font-style:italic">const</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">info1</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#D73A49;--shiki-light-font-style:inherit;--shiki-dark:#9D7CD8;--shiki-dark-font-style:italic"> const</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">info2)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">    CFHashCode</span><span style="color:#24292E;--shiki-dark:#9ABDF5">  (</span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#7AA2F7">hash</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#D73A49;--shiki-light-font-style:inherit;--shiki-dark:#9D7CD8;--shiki-dark-font-style:italic">const</span><span style="color:#D73A49;--shiki-dark:#BB9AF7"> void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">info)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    void</span><span style="color:#24292E;--shiki-dark:#9ABDF5">    (</span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#7AA2F7">schedule</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">info</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> CFRunLoopRef rl</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> CFStringRef mode)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    void</span><span style="color:#24292E;--shiki-dark:#9ABDF5">    (</span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#7AA2F7">cancel</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">info</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> CFRunLoopRef rl</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> CFStringRef mode)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">    // source 要执行的任务块</span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#BB9AF7">    void</span><span style="color:#24292E;--shiki-dark:#9ABDF5">    (</span><span style="color:#D73A49;--shiki-dark:#89DDFF">*</span><span style="color:#24292E;--shiki-dark:#7AA2F7">perform</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)(</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">void</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#9ABDF5">info)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> CFRunLoopSourceContext</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span>
+<span class="line"></span></code></pre>
+<h3 id="cfrunloopobserverref">CFRunLoopObserverRef</h3>
+<p><code>CFRunLoopObserverRef</code>是观察者，每个Observer都包含了一个回调(函数指针)，当RunLoop的状态发生变化时，观察者就能通过回调接受到这个变化。主要是用来向外界报告Runloop当前的状态的更改。</p>
+<pre class="astro-code astro-code-themes github-light tokyo-night" style="background-color:#fff;--shiki-dark-bg:#1a1b26;color:#24292e;--shiki-dark:#a9b1d6; overflow-x: auto;" tabindex="0" data-language="objc"><code><span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">typedef</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> CF_OPTIONS</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#A9B1D6">CFOptionFlags</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> CFRunLoopActivity</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> {</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#E0AF68">    kCFRunLoopEntry</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> =</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#005CC5;--shiki-dark:#FF9E64">1</span><span style="color:#D73A49;--shiki-dark:#F7768E">UL</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> &#x3C;&#x3C;</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> 0</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 即将进入Loop</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#E0AF68">    kCFRunLoopBeforeTimers</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> =</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#005CC5;--shiki-dark:#FF9E64">1</span><span style="color:#D73A49;--shiki-dark:#F7768E">UL</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> &#x3C;&#x3C;</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> 1</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 即将处理Timer</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#E0AF68">    kCFRunLoopBeforeSources</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> =</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#005CC5;--shiki-dark:#FF9E64">1</span><span style="color:#D73A49;--shiki-dark:#F7768E">UL</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> &#x3C;&#x3C;</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> 2</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 即将处理Source</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#E0AF68">    kCFRunLoopBeforeWaiting</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> =</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#005CC5;--shiki-dark:#FF9E64">1</span><span style="color:#D73A49;--shiki-dark:#F7768E">UL</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> &#x3C;&#x3C;</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> 5</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 即将进入休眠</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#E0AF68">    kCFRunLoopAfterWaiting</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> =</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#005CC5;--shiki-dark:#FF9E64">1</span><span style="color:#D73A49;--shiki-dark:#F7768E">UL</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> &#x3C;&#x3C;</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> 6</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 刚从休眠中唤醒</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#E0AF68">    kCFRunLoopExit</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> =</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> (</span><span style="color:#005CC5;--shiki-dark:#FF9E64">1</span><span style="color:#D73A49;--shiki-dark:#F7768E">UL</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> &#x3C;&#x3C;</span><span style="color:#005CC5;--shiki-dark:#FF9E64"> 7</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// 即将退出Loop</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#E0AF68">    kCFRunLoopAllActivities</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> =</span><span style="color:#D73A49;--shiki-dark:#F7768E"> 0x</span><span style="color:#005CC5;--shiki-dark:#FF9E64">0FFFFFFF</span><span style="color:#D73A49;--shiki-dark:#F7768E">U</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic"> // 所有事件</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">}</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span></code></pre>
+<h3 id="cfrunlooptimerref">CFRunLoopTimerRef</h3>
+<p><code>CFRunLoopTimerRef</code> 是基于时间的触发器，它和NSTimer是toll-free bridged的，可以混用。其包含一个时间长度和一个回调(函数指针)。</p>
+<p>当其加入到RunLoop时，RunLoop会注册对应的时间点，当时间点到时，RunLoop会被唤醒以执行那个回调。</p>
+<pre class="astro-code astro-code-themes github-light tokyo-night" style="background-color:#fff;--shiki-dark-bg:#1a1b26;color:#24292e;--shiki-dark:#a9b1d6; overflow-x: auto;" tabindex="0" data-language="objc"><code><span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// NSTimer 方式</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">NSTimer</span><span style="color:#D73A49;--shiki-dark:#89DDFF"> *</span><span style="color:#24292E;--shiki-dark:#A9B1D6">timer </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> [</span><span style="color:#005CC5;--shiki-dark:#0DB9D7">NSTimer</span><span style="color:#005CC5;--shiki-dark:#0DB9D7"> timerWithTimeInterval</span><span style="color:#005CC5;--shiki-dark:#89DDFF">:</span><span style="color:#005CC5;--shiki-dark:#FF9E64">1.0</span><span style="color:#24292E;--shiki-dark:#7AA2F7"> </span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">                                         target</span><span style="color:#005CC5;--shiki-dark:#89DDFF">:</span><span style="color:#005CC5;--shiki-dark:#F7768E">self</span><span style="color:#24292E;--shiki-dark:#7AA2F7"> </span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">                                       selector</span><span style="color:#005CC5;--shiki-dark:#89DDFF">:</span><span style="color:#D73A49;--shiki-dark:#89DDFF">@</span><span style="color:#D73A49;--shiki-dark:#BB9AF7">selector</span><span style="color:#24292E;--shiki-dark:#89DDFF">(</span><span style="color:#005CC5;--shiki-dark:#0DB9D7">timerFired</span><span style="color:#24292E;--shiki-dark:#89DDFF">)</span><span style="color:#24292E;--shiki-dark:#7AA2F7"> </span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">                                       userInfo</span><span style="color:#005CC5;--shiki-dark:#89DDFF">:</span><span style="color:#005CC5;--shiki-dark:#FF9E64">nil</span><span style="color:#24292E;--shiki-dark:#7AA2F7"> </span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">                                        repeats</span><span style="color:#005CC5;--shiki-dark:#89DDFF">:</span><span style="color:#005CC5;--shiki-dark:#FF9E64">YES</span><span style="color:#24292E;--shiki-dark:#9ABDF5">]</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">[[</span><span style="color:#005CC5;--shiki-dark:#0DB9D7">NSRunLoop</span><span style="color:#005CC5;--shiki-dark:#0DB9D7"> currentRunLoop</span><span style="color:#24292E;--shiki-dark:#9ABDF5">]</span><span style="color:#005CC5;--shiki-dark:#0DB9D7"> addTimer</span><span style="color:#005CC5;--shiki-dark:#89DDFF">:</span><span style="color:#24292E;--shiki-dark:#7AA2F7">timer </span><span style="color:#005CC5;--shiki-dark:#0DB9D7">forMode</span><span style="color:#005CC5;--shiki-dark:#89DDFF">:</span><span style="color:#24292E;--shiki-dark:#7AA2F7">NSRunLoopCommonModes</span><span style="color:#24292E;--shiki-dark:#9ABDF5">]</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">// CFRunLoopTimer 方式</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#A9B1D6">CFRunLoopTimerRef timer </span><span style="color:#D73A49;--shiki-dark:#89DDFF">=</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7"> CFRunLoopTimerCreateWithHandler</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#E0AF68">    kCFAllocatorDefault</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> </span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">    CFAbsoluteTimeGetCurrent</span><span style="color:#24292E;--shiki-dark:#9ABDF5">()</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> </span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#FF9E64">    1.0</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#6A737D;--shiki-light-font-style:inherit;--shiki-dark:#51597D;--shiki-dark-font-style:italic">  // 间隔</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#FF9E64">    0</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> </span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#FF9E64">    0</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> </span></span>
+<span class="line"><span style="color:#D73A49;--shiki-dark:#89DDFF">    ^</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#24292E;--shiki-dark:#A9B1D6">CFRunLoopTimerRef timer</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#9ABDF5"> {</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#0DB9D7">        NSLog</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#032F62;--shiki-dark:#89DDFF">@"</span><span style="color:#032F62;--shiki-dark:#9ECE6A">Timer fired</span><span style="color:#032F62;--shiki-dark:#89DDFF">"</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">    }</span></span>
+<span class="line"><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span>
+<span class="line"><span style="color:#6F42C1;--shiki-dark:#7AA2F7">CFRunLoopAddTimer</span><span style="color:#24292E;--shiki-dark:#9ABDF5">(</span><span style="color:#6F42C1;--shiki-dark:#7AA2F7">CFRunLoopGetCurrent</span><span style="color:#24292E;--shiki-dark:#9ABDF5">()</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> timer</span><span style="color:#24292E;--shiki-dark:#89DDFF">,</span><span style="color:#005CC5;--shiki-dark:#E0AF68"> kCFRunLoopCommonModes</span><span style="color:#24292E;--shiki-dark:#9ABDF5">)</span><span style="color:#24292E;--shiki-dark:#89DDFF">;</span></span></code></pre>
+<h2 id="runloop的mode">RunLoop的Mode</h2>
+<pre class="astro-code astro-code-themes github-light tokyo-night" style="background-color:#fff;--shiki-dark-bg:#1a1b26;color:#24292e;--shiki-dark:#a9b1d6; overflow-x: auto;" tabindex="0" data-language="objc"><code><span class="line"><span style="color:#005CC5;--shiki-dark:#FF9E64">1.</span><span style="color:#005CC5;--shiki-dark:#E0AF68"> kCFRunLoopDefaultMode</span><span style="color:#24292E;--shiki-dark:#A9B1D6">：App的默认Mode，通常主线程是在这个Mode下运行</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#FF9E64">2.</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> UITrackingRunLoopMode：界面跟踪 Mode，用于 ScrollView 追踪触摸滑动，保证界面滑动时不受其他 Mode 影响</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#FF9E64">3.</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> UIInitializationRunLoopMode: 在刚启动 App 时第进入的第一个 Mode，启动完成后就不再使用，会切换到kCFRunLoopDefaultMode</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#FF9E64">4.</span><span style="color:#24292E;--shiki-dark:#A9B1D6"> GSEventReceiveRunLoopMode: 接受系统事件的内部 Mode，通常用不到</span></span>
+<span class="line"><span style="color:#005CC5;--shiki-dark:#FF9E64">5.</span><span style="color:#005CC5;--shiki-dark:#E0AF68"> kCFRunLoopCommonModes</span><span style="color:#24292E;--shiki-dark:#A9B1D6">: 这是一个占位用的Mode，作为标记kCFRunLoopDefaultMode和UITrackingRunLoopMode用，并不是一种真正的Mode </span></span>
+<span class="line"></span></code></pre>
+<p>当我们使用NSTimer每一段时间执行一些事情时滑动UIScrollView，NSTimer就会暂停，当我们停止滑动以后，NSTimer又会重新恢复的情况，这是由于<code>RunloopMode</code>必须在同一个模式下跑。</p>
+<p>主线程的 RunLoop 里有两个预置的 Mode：<code>kCFRunLoopDefaultMode</code> 和 <code>UITrackingRunLoopMode</code>。这两个 Mode 都已经被标记为”Common”属性。<code>DefaultMode</code> 是 App 平时所处的状态，<code>TrackingRunLoopMode</code>是追踪 ScrollView 滑动时的状态。当你创建一个 Timer 并加到 DefaultMode 时，Timer 会得到重复回调，但此时滑动一个TableView时，RunLoop 会将 mode 切换为 <code>TrackingRunLoopMode</code>，这时 Timer 就不会被回调，并且也不会影响到滑动操作。</p>
+<p>这时你需要一个 Timer，在两个 Mode 中都能得到回调，一种办法就是将这个 Timer 分别加入这两个 Mode。还有一种方式，就是将 Timer 加入到顶层的 RunLoop 的 <code>“commonModeItems”</code> 中<code>。”commonModeItems”</code> 被 RunLoop 自动更新到所有具有”Common”属性的 Mode 里去。</p>
+<p>一个 Mode 可以将自己标记为”Common”属性（通过将其 ModeName 添加到 RunLoop 的 “commonModes” 中）。每当 RunLoop 的内容发生变化时，RunLoop 都会自动将 _commonModeItems 里的 Source/Observer/Timer 同步到具有 “Common” 标记的所有Mode里。</p>
+<h2 id="runloop运行流程">RunLoop运行流程</h2>
+<p>每一次 RunLoop 循环，严格按下面顺序执行：</p>
+<ol>
+<li><strong>kCFRunLoopEntry：通知 Observer，RunLoop 即将进入循环</strong></li>
+</ol>
+<blockquote>
+<p>一轮循环的起点，标记 RunLoop 正式启动，主线程 App 启动后就会走到这个状态。内部会创建本轮循环对应的自动释放池。</p>
+</blockquote>
+<ol start="2">
+<li>
+<p><strong>kCFRunLoopBeforeTimers：通知 Observer，即将处理 Timer</strong> 遍历当前 Mode 下所有 Timer，判断是否到达触发时间，准备执行 Timer 回调。</p>
+</li>
+<li>
+<p><strong>kCFRunLoopBeforeSources：通知 Observer，即将处理 Source 事件</strong> 同时执行通过<code>CFRunLoopPerformBlock</code>提交的 Block 任务。</p>
+</li>
+<li>
+<p><strong>处理 Source0 事件</strong> 执行已经标记为待处理的 Source0 回调（触摸、App 内部自定义事件）；Source0 处理完毕后，会再执行一遍待执行 Block。</p>
+</li>
+</ol>
+<blockquote>
+<p>Source0 不会自动唤醒线程，需要其他手段唤醒 RunLoop 之后才会被执行。</p>
+</blockquote>
+<ol start="5">
+<li>
+<p><strong>检查 Source1，如有就绪事件直接跳转唤醒后处理逻辑</strong> 如果 Source1（内核 port）已经有消息到达，不进入休眠，直接跳到第 8 步，处理事件。</p>
+</li>
+<li>
+<p><strong>kCFRunLoopBeforeWaiting：通知 Observer，线程即将进入休眠</strong> 休眠前释放旧的自动释放池。</p>
+</li>
+<li>
+<p><strong>线程休眠，调用 mach_msg 陷入内核等待唤醒</strong> 线程挂起，不再占用 CPU，等待下面任意一种条件触发唤醒：</p>
+</li>
+</ol>
+<ul>
+<li>Source1 端口收到内核消息；</li>
+<li>Timer 计时到期；</li>
+<li>RunLoop 设置的超时时间到达；</li>
+<li>外部主动调用<code>CFRunLoopWakeUp</code>手动唤醒。</li>
+</ul>
+<ol start="8">
+<li>
+<p><strong>kCFRunLoopAfterWaiting：通知 Observer，线程刚刚被唤醒</strong> 线程从内核态切回用户态，RunLoop 恢复执行。</p>
+</li>
+<li>
+<p><strong>处理唤醒带来的事件源</strong></p>
+</li>
+</ol>
+<ul>
+<li>如果是<strong>Timer 唤醒</strong>：执行 Timer 回调，完成后回到步骤 2，开启新一轮循环；</li>
+<li>如果是<strong>Source1 内核事件唤醒</strong>：分发 port 消息，执行 Source1 回调；</li>
+<li>如果是<strong>手动唤醒</strong>：没有事件需要处理，直接回到步骤 2 继续循环。</li>
+</ul>
+<blockquote>
+<p>注意：Source1 收到消息后，部分系统事件会包装成 Source0 事件交给上层处理（例如屏幕触摸）。</p>
+</blockquote>
+<ol start="10">
+<li><strong>kCFRunLoopExit：通知 Observer，RunLoop 即将退出</strong> 当调用停止 RunLoop、超时退出时触发，一轮 RunLoop 正式结束。</li>
+</ol>
+<pre class="astro-code astro-code-themes github-light tokyo-night" style="background-color:#fff;--shiki-dark-bg:#1a1b26;color:#24292e;--shiki-dark:#a9b1d6; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>进入Loop(Observer Entry)</span></span>
+<span class="line"><span>    ↓</span></span>
+<span class="line"><span>即将处理Timer(Observer BeforeTimers)</span></span>
+<span class="line"><span>    ↓</span></span>
+<span class="line"><span>即将处理Source(Observer BeforeSources)</span></span>
+<span class="line"><span>    ↓</span></span>
+<span class="line"><span>处理Source0 + 执行Block</span></span>
+<span class="line"><span>    ↓</span></span>
+<span class="line"><span>有就绪Source1? → 是 → 直接跳到【被唤醒】环节</span></span>
+<span class="line"><span>    ↓否</span></span>
+<span class="line"><span>即将休眠(Observer BeforeWaiting) → 释放自动释放池</span></span>
+<span class="line"><span>    ↓</span></span>
+<span class="line"><span>mach_msg 内核休眠，等待唤醒</span></span>
+<span class="line"><span>    ↓</span></span>
+<span class="line"><span>被唤醒(Observer AfterWaiting)</span></span>
+<span class="line"><span>    ↓</span></span>
+<span class="line"><span>根据唤醒源处理Timer / Source1 / 手动唤醒</span></span>
+<span class="line"><span>    ↓</span></span>
+<span class="line"><span>是否退出Loop?</span></span>
+<span class="line"><span>    ├─否 → 回到第二步，开启下一轮循环</span></span>
+<span class="line"><span>    └─是 → Observer Exit，退出RunLoop</span></span></code></pre>  </div> </div> <!-- 上一篇 / 下一篇导航 --> <nav class="mt-10 grid grid-cols-1 sm:grid-cols-2 gap-4" aria-label="上下篇文章导航"> <a href="/MyFirstWeb/blog/ios-memory-management" class="celestial-card luxury-card celestial-card-hover rounded-xl p-4 block"> <span class="text-xs text-[var(--text-muted)]">← 较新一篇</span> <p class="mt-1 font-serif-ink text-sm font-medium text-[var(--text-ink)] line-clamp-1"> iOS 内存管理底层原理：内存布局、Tagged Pointer、NONPOINTER_ISA 与 ARC </p> </a> <a href="/MyFirstWeb/blog/ios-gcd-applications" class="celestial-card luxury-card celestial-card-hover rounded-xl p-4 block sm:text-right"> <span class="text-xs text-[var(--text-muted)]">较早一篇 →</span> <p class="mt-1 font-serif-ink text-sm font-medium text-[var(--text-ink)] line-clamp-1"> iOS 多线程编程：GCD 信号量、栅栏函数、调度组与常用 API 实践 </p> </a> </nav> <section class="mt-14 pt-8 border-t border-[var(--border-ink)]" aria-label="文章评论区"> <div class="flex items-center justify-between mb-5"> <h2 class="font-serif-ink text-lg font-semibold text-[var(--text-ink)]">
+评论与交流
+</h2> <span class="text-xs text-[var(--text-muted)]">由 Giscus · GitHub Discussions 驱动</span> </div> <div class="paper-card rounded-xl p-5 text-sm text-[var(--text-secondary)] space-y-2"> <p class="font-medium text-[var(--text-ink)]">
+评论区已预留（Giscus 待配置）
+</p> <p class="leading-relaxed text-xs sm:text-sm text-[var(--text-muted)]">
+上线后只需在 GitHub 仓库开启 Discussions，前往
+<a href="https://giscus.app/zh-CN" target="_blank" rel="noopener noreferrer" class="text-[var(--accent-primary)] underline underline-offset-4">
+giscus.app
+</a>
+获取配置参数，填入 <code class="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-xs">src/config/site.ts</code> 的
+<code class="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-xs">giscus</code> 字段并设为启用，即可在此自动加载与明暗主题联动的评论框。
+</p> </div> </section>  </div> <div class="hidden lg:block lg:sticky lg:top-24 self-start"> <details class="lg:hidden mb-8 paper-card rounded-lg px-4 py-3 text-sm"><summary class="cursor-pointer font-serif-ink font-semibold text-[var(--text-ink)] select-none">
+文章目录（13 节）
+</summary><ul class="mt-3 space-y-1.5 border-t border-[var(--border-ink)] pt-3"><li class><a href="#一认识runloop" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">一、认识Runloop</a></li><li class><a href="#二runloop底层" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">二、Runloop底层</a></li><li class="pl-4"><a href="#runloop代码层级" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">Runloop代码层级</a></li><li class="pl-4"><a href="#runloop入口" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">Runloop入口</a></li><li class="pl-4"><a href="#runloop与线程" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">Runloop与线程</a></li><li class><a href="#runloop底层结构" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">Runloop底层结构</a></li><li class="pl-4"><a href="#cfrunloopref" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">CFRunLoopRef</a></li><li class="pl-4"><a href="#cfrunloopmoderef" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">CFRunLoopModeRef</a></li><li class="pl-4"><a href="#cfrunloopsourceref" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">CFRunLoopSourceRef</a></li><li class="pl-4"><a href="#cfrunloopobserverref" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">CFRunLoopObserverRef</a></li><li class="pl-4"><a href="#cfrunlooptimerref" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">CFRunLoopTimerRef</a></li><li class><a href="#runloop的mode" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">RunLoop的Mode</a></li><li class><a href="#runloop运行流程" class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors">RunLoop运行流程</a></li></ul></details><aside class="hidden lg:block"><div class="sticky top-24 pl-5 border-l border-[var(--border-ink)]"><p class="font-serif-ink text-xs font-semibold tracking-widest uppercase text-[var(--text-muted)] mb-3">
+目录索引
+</p><nav aria-label="文章目录"><ul class="space-y-1.5 text-[13px] leading-relaxed" data-toc-list><li class><a href="#一认识runloop" data-toc-link="一认识runloop" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">一、认识Runloop</a></li><li class><a href="#二runloop底层" data-toc-link="二runloop底层" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">二、Runloop底层</a></li><li class="pl-3.5"><a href="#runloop代码层级" data-toc-link="runloop代码层级" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">Runloop代码层级</a></li><li class="pl-3.5"><a href="#runloop入口" data-toc-link="runloop入口" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">Runloop入口</a></li><li class="pl-3.5"><a href="#runloop与线程" data-toc-link="runloop与线程" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">Runloop与线程</a></li><li class><a href="#runloop底层结构" data-toc-link="runloop底层结构" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">Runloop底层结构</a></li><li class="pl-3.5"><a href="#cfrunloopref" data-toc-link="cfrunloopref" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">CFRunLoopRef</a></li><li class="pl-3.5"><a href="#cfrunloopmoderef" data-toc-link="cfrunloopmoderef" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">CFRunLoopModeRef</a></li><li class="pl-3.5"><a href="#cfrunloopsourceref" data-toc-link="cfrunloopsourceref" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">CFRunLoopSourceRef</a></li><li class="pl-3.5"><a href="#cfrunloopobserverref" data-toc-link="cfrunloopobserverref" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">CFRunLoopObserverRef</a></li><li class="pl-3.5"><a href="#cfrunlooptimerref" data-toc-link="cfrunlooptimerref" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">CFRunLoopTimerRef</a></li><li class><a href="#runloop的mode" data-toc-link="runloop的mode" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">RunLoop的Mode</a></li><li class><a href="#runloop运行流程" data-toc-link="runloop运行流程" class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors">RunLoop运行流程</a></li></ul></nav></div></aside><script>
+  (() => {
+    const links = Array.from(document.querySelectorAll('[data-toc-link]'));
+    if (links.length === 0) return;
+
+    const map = new Map();
+    for (const link of links) {
+      const slug = link.getAttribute('data-toc-link');
+      if (slug) map.set(slug, link);
+    }
+
+    const targets = Array.from(map.keys())
+      .map((slug) => document.getElementById(slug))
+      .filter((el) => el !== null);
+
+    if (targets.length === 0) return;
+
+    const setActive = (slug) => {
+      for (const [key, el] of map.entries()) {
+        if (key === slug) {
+          el.classList.add('text-[var(--accent-primary)]', 'font-medium');
+          el.classList.remove('text-[var(--text-muted)]');
+        } else {
+          el.classList.remove('text-[var(--accent-primary)]', 'font-medium');
+          el.classList.add('text-[var(--text-muted)]');
+        }
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0 && visible[0].target.id) {
+          setActive(visible[0].target.id);
+        }
+      },
+      { rootMargin: '-90px 0px -65% 0px', threshold: 0.1 }
+    );
+
+    targets.forEach((t) => observer.observe(t));
+  })();
+</script> </div> </div> </article>  <script>
+    (() => {
+      const container = document.getElementById('article-content');
+      if (!container) return;
+
+      const blocks = container.querySelectorAll('pre.astro-code');
+      blocks.forEach((pre) => {
+        if (pre.parentElement?.classList.contains('code-block-wrapper')) return;
+
+        const lang = pre.getAttribute('data-language') || 'text';
+        const wrapper = document.createElement('div');
+        wrapper.className = 'code-block-wrapper';
+
+        const toolbar = document.createElement('div');
+        toolbar.className = 'code-block-toolbar';
+
+        const langBadge = document.createElement('span');
+        langBadge.textContent = lang.toUpperCase();
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'code-copy-btn';
+        copyBtn.textContent = '复制代码';
+        copyBtn.addEventListener('click', async () => {
+          const code = pre.querySelector('code')?.innerText ?? pre.innerText;
+          try {
+            await navigator.clipboard.writeText(code);
+            copyBtn.textContent = '已复制 ✓';
+            setTimeout(() => {
+              copyBtn.textContent = '复制代码';
+            }, 1600);
+          } catch {
+            copyBtn.textContent = '复制失败';
+            setTimeout(() => {
+              copyBtn.textContent = '复制代码';
+            }, 1600);
+          }
+        });
+
+        toolbar.appendChild(langBadge);
+        toolbar.appendChild(copyBtn);
+
+        pre.parentNode?.insertBefore(wrapper, pre);
+        wrapper.appendChild(toolbar);
+        wrapper.appendChild(pre);
+      });
+    })();
+  </script>  </main> <footer class="mt-20 pb-10"> <div class="max-w-6xl mx-auto px-5 sm:px-8"> <div class="flex items-center gap-3 my-6 select-none mb-8" aria-hidden="true"> <div class="h-[1px] flex-1 opacity-60" style="background: linear-gradient(90deg, transparent 0%, var(--accent-primary) 55%, var(--accent-gold) 100%);"></div> <!-- 左侧祥云卷草纹 --> <svg class="w-8 h-3 text-[var(--accent-gold)] opacity-75 shrink-0" viewBox="0 0 40 14" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"> <path d="M2 7h14c4 0 5-4 9-4 3 0 4.5 2 4.5 4s-1.5 4-4.5 4c-2.2 0-3.2-1.4-3.2-2.6 0-1.1.9-1.9 2-1.9 1 0 1.6.7 1.6 1.4"></path> </svg> <!-- 居中鎏金菱形星雪徽 --> <span class="relative inline-flex items-center justify-center w-6 h-6 rotate-45 border border-[color-mix(in_srgb,var(--accent-gold)_55%,transparent)] bg-[var(--accent-gold-soft)] rounded-[3px]"> <span class="-rotate-45 flex items-center justify-center"> <svg class="w-3.5 h-3.5 text-[var(--accent-gold)]" viewBox="0 0 24 24" fill="currentColor"> <path d="M12 2l2.1 7.9L22 12l-7.9 2.1L12 22l-2.1-7.9L2 12l7.9-2.1L12 2z"></path> </svg>   </span> </span> <!-- 右侧镜像祥云卷草纹 --> <svg class="w-8 h-3 text-[var(--accent-gold)] opacity-75 shrink-0 -scale-x-100" viewBox="0 0 40 14" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"> <path d="M2 7h14c4 0 5-4 9-4 3 0 4.5 2 4.5 4s-1.5 4-4.5 4c-2.2 0-3.2-1.4-3.2-2.6 0-1.1.9-1.9 2-1.9 1 0 1.6.7 1.6 1.4"></path> </svg> <div class="h-[1px] flex-1 opacity-60" style="background: linear-gradient(90deg, var(--accent-gold) 0%, var(--accent-primary) 45%, transparent 100%);"></div> </div> <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-sm text-[var(--text-muted)]"> <div class="space-y-1"> <p class="font-serif-ink text-[var(--text-secondary)]">行远自迩，登高自卑；以笔记沉淀每一次深入底层的思考。</p> <p class="text-xs">
+&copy; 2026 鹤卿 · 基于 Astro 与水墨星空意境构建
+</p> </div> <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs"> <a href="/MyFirstWeb/blog" class="hover:text-[var(--accent-primary)] transition-colors">全部文章</a> <a href="/MyFirstWeb/categories" class="hover:text-[var(--accent-primary)] transition-colors">分类</a> <a href="/MyFirstWeb/tags" class="hover:text-[var(--accent-primary)] transition-colors">标签</a> <a href="/MyFirstWeb/projects" class="hover:text-[var(--accent-primary)] transition-colors">项目</a> <a href="/MyFirstWeb/moments" class="hover:text-[var(--accent-primary)] transition-colors">碎碎念</a> <a href="/MyFirstWeb/now" class="hover:text-[var(--accent-primary)] transition-colors">近况</a> </div> </div> </div> </footer> </div> <!-- 页面滚动显影 + 3D 卡片倾角 + 磁吸流光按钮 --> <script>
+      (() => {
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+
+        // 1. 滚动显影
+        const revealTargets = Array.from(document.querySelectorAll('.reveal-on-scroll'));
+        if (revealTargets.length > 0) {
+          if (reduced || !('IntersectionObserver' in window)) {
+            revealTargets.forEach((el) => el.classList.add('is-visible'));
+          } else {
+            const observer = new IntersectionObserver(
+              (entries) => {
+                for (const entry of entries) {
+                  if (entry.isIntersecting) {
+                    entry.target.classList.add('is-visible');
+                    observer.unobserve(entry.target);
+                  }
+                }
+              },
+              { rootMargin: '0px 0px -40px 0px', threshold: 0.08 }
+            );
+            revealTargets.forEach((el) => observer.observe(el));
+          }
+        }
+
+        // 2. 3D 卡片倾角与磁吸按钮（桌面端精细指针设备）
+        if (reduced || !canHover) return;
+
+        const tiltCards = Array.from(document.querySelectorAll('[data-tilt-card]'));
+        tiltCards.forEach((card) => {
+          if (!(card instanceof HTMLElement)) return;
+          let frame = 0;
+          let rx = 0;
+          let ry = 0;
+
+          const apply = () => {
+            frame = 0;
+            card.style.transform = `perspective(1000px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) translateY(-3px)`;
+          };
+
+          card.addEventListener('pointerenter', () => {
+            card.classList.add('is-tilting');
+          });
+
+          card.addEventListener(
+            'pointermove',
+            (e) => {
+              if (e.pointerType === 'touch') return;
+              const rect = card.getBoundingClientRect();
+              const nx = (e.clientX - rect.left) / Math.max(rect.width, 1) - 0.5;
+              const ny = (e.clientY - rect.top) / Math.max(rect.height, 1) - 0.5;
+              rx = -ny * 6.5; // 最大倾角 ±3.25deg，优雅而不抢眼
+              ry = nx * 6.5;
+              if (!frame) frame = requestAnimationFrame(apply);
+            },
+            { passive: true }
+          );
+
+          card.addEventListener('pointerleave', () => {
+            if (frame) {
+              cancelAnimationFrame(frame);
+              frame = 0;
+            }
+            card.classList.remove('is-tilting');
+            card.style.transform = '';
+          });
+        });
+
+        const magEls = Array.from(document.querySelectorAll('[data-magnetic]'));
+        magEls.forEach((el) => {
+          if (!(el instanceof HTMLElement)) return;
+          el.addEventListener(
+            'pointermove',
+            (e) => {
+              if (e.pointerType === 'touch') return;
+              const rect = el.getBoundingClientRect();
+              const dx = ((e.clientX - rect.left) / Math.max(rect.width, 1) - 0.5) * 10;
+              const dy = ((e.clientY - rect.top) / Math.max(rect.height, 1) - 0.5) * 8;
+              el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+            },
+            { passive: true }
+          );
+          el.addEventListener('pointerleave', () => {
+            el.style.transform = '';
+          });
+        });
+      })();
+    </script> </body> </html>
