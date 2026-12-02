@@ -1,0 +1,61 @@
+---
+interface Props {
+  size?: 'sm' | 'md';
+  class?: string;
+}
+
+const { size = 'sm', class: className = '' } = Astro.props;
+const dim = size === 'md' ? 'w-5 h-5' : 'w-4 h-4';
+---
+
+<!-- 四隅传统中式回纹鎏金角饰（零 JS、纯绝对定位） -->
+<div class:list={['pointer-events-none absolute inset-0 z-20', className]} aria-hidden="true">
+  <svg
+    class:list={[
+      'ornate-corner-svg absolute top-2 left-2 text-[var(--accent-gold)] opacity-45 transition-all duration-300',
+      dim,
+    ]}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.35"
+  >
+    <path d="M2 14V2h12M6 10V6h4" />
+  </svg>
+  <svg
+    class:list={[
+      'ornate-corner-svg absolute top-2 right-2 text-[var(--accent-gold)] opacity-45 transition-all duration-300',
+      dim,
+    ]}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.35"
+  >
+    <path d="M22 14V2H10M18 10V6h-4" />
+  </svg>
+  <svg
+    class:list={[
+      'ornate-corner-svg absolute bottom-2 left-2 text-[var(--accent-gold)] opacity-45 transition-all duration-300',
+      dim,
+    ]}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.35"
+  >
+    <path d="M2 10v12h12M6 14v4h4" />
+  </svg>
+  <svg
+    class:list={[
+      'ornate-corner-svg absolute bottom-2 right-2 text-[var(--accent-gold)] opacity-45 transition-all duration-300',
+      dim,
+    ]}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.35"
+  >
+    <path d="M22 10v12H10M18 14v4h-4" />
+  </svg>
+</div>

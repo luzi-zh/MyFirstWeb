@@ -1,0 +1,100 @@
+---
+interface Props {
+  class?: string;
+}
+
+const { class: className = '' } = Astro.props;
+---
+
+<!-- 东方意象三层立体旋转星盘 / 素月金轮：支持鼠标微倾视差 -->
+<div
+  data-astrolabe-tilt
+  class:list={[
+    'pointer-events-none select-none overflow-hidden transition-transform duration-300 ease-out',
+    className,
+  ]}
+  aria-hidden="true"
+>
+  <!-- 夜间模式：三层鎏金浑天星盘 / 二十八宿星轨环 -->
+  <div class="hidden dark:block relative w-full h-full">
+    <!-- 最外层二十八宿刻度环 -->
+    <svg
+      class="absolute inset-0 w-full h-full text-[var(--accent-gold)] opacity-35 celestial-astrolabe-cw"
+      viewBox="0 0 400 400"
+      fill="none"
+    >
+      <circle cx="200" cy="200" r="192" stroke="currentColor" stroke-width="0.6" stroke-dasharray="1 7" />
+      <circle cx="200" cy="200" r="182" stroke="currentColor" stroke-width="1.0" stroke-dasharray="3 6" />
+      <circle cx="200" cy="200" r="166" stroke="currentColor" stroke-width="0.7" opacity="0.7" />
+      <circle cx="200" cy="200" r="152" stroke="currentColor" stroke-width="0.65" stroke-dasharray="14 8 2 8" opacity="0.65" />
+      <path d="M200 6v20M200 374v20M6 200h20M374 200h20" stroke="currentColor" stroke-width="1.3" />
+      <path d="M64 64l14 14M322 322l14 14M336 64l-14 14M78 322l-14 14" stroke="currentColor" stroke-width="0.9" opacity="0.8" />
+      <polygon points="200,26 204,36 214,40 204,44 200,54 196,44 186,40 196,36" fill="currentColor" opacity="0.85" />
+      <polygon points="360,200 366,203 369,209 372,203 378,200 372,197 369,191 366,197" fill="currentColor" opacity="0.7" />
+      <circle cx="88" cy="108" r="2.2" fill="currentColor" opacity="0.8" />
+      <circle cx="312" cy="294" r="2.2" fill="currentColor" opacity="0.8" />
+    </svg>
+
+    <!-- 中层反向冰蓝椭圆星轨 -->
+    <svg
+      class="absolute inset-0 w-full h-full text-[var(--accent-primary)] opacity-28 celestial-astrolabe-ccw"
+      viewBox="0 0 400 400"
+      fill="none"
+    >
+      <circle cx="200" cy="200" r="128" stroke="currentColor" stroke-width="0.85" stroke-dasharray="2 10" />
+      <circle cx="200" cy="200" r="98" stroke="currentColor" stroke-width="0.7" opacity="0.7" />
+      <ellipse cx="200" cy="200" rx="148" ry="70" transform="rotate(-24 200 200)" stroke="currentColor" stroke-width="0.75" opacity="0.7" />
+      <ellipse cx="200" cy="200" rx="148" ry="70" transform="rotate(36 200 200)" stroke="currentColor" stroke-width="0.7" opacity="0.55" />
+      <circle cx="94" cy="140" r="2.6" fill="currentColor" />
+      <circle cx="308" cy="248" r="2.6" fill="currentColor" />
+      <circle cx="242" cy="88" r="2.0" fill="currentColor" />
+    </svg>
+
+    <!-- 内核小星环 -->
+    <svg
+      class="absolute inset-0 w-full h-full text-[var(--accent-gold)] opacity-25 celestial-astrolabe-cw"
+      viewBox="0 0 400 400"
+      fill="none"
+    >
+      <circle cx="200" cy="200" r="62" stroke="currentColor" stroke-width="0.75" stroke-dasharray="6 6" />
+      <circle cx="200" cy="200" r="44" stroke="currentColor" stroke-width="0.6" />
+      <circle cx="200" cy="138" r="2.2" fill="currentColor" />
+      <circle cx="200" cy="262" r="2.2" fill="currentColor" />
+    </svg>
+  </div>
+
+  <!-- 日间模式：宋韵素月金轮 / 三层团扇晕环 -->
+  <div class="block dark:hidden relative w-full h-full">
+    <svg
+      class="absolute inset-0 w-full h-full text-[var(--accent-gold)] opacity-38 celestial-astrolabe-cw"
+      viewBox="0 0 400 400"
+      fill="none"
+    >
+      <circle cx="200" cy="200" r="186" stroke="currentColor" stroke-width="0.65" stroke-dasharray="1 8" />
+      <circle cx="200" cy="200" r="174" stroke="currentColor" stroke-width="1.0" stroke-dasharray="6 10" />
+      <circle cx="200" cy="200" r="156" stroke="currentColor" stroke-width="0.7" opacity="0.7" />
+      <path d="M200 14v14M200 372v14M14 200h14M372 200h14" stroke="currentColor" stroke-width="1.1" />
+      <polygon points="200,34 203,40 209,43 203,46 200,52 197,46 191,43 197,40" fill="currentColor" opacity="0.65" />
+    </svg>
+
+    <svg
+      class="absolute inset-0 w-full h-full text-[var(--accent-primary)] opacity-24 celestial-astrolabe-ccw"
+      viewBox="0 0 400 400"
+      fill="none"
+    >
+      <circle cx="200" cy="200" r="124" stroke="currentColor" stroke-width="0.95" stroke-dasharray="2 12" />
+      <circle cx="200" cy="200" r="96" stroke="currentColor" stroke-width="0.7" />
+      <ellipse cx="200" cy="200" rx="142" ry="64" transform="rotate(-18 200 200)" stroke="currentColor" stroke-width="0.6" opacity="0.6" />
+      <circle cx="200" cy="76" r="2.6" fill="currentColor" />
+      <circle cx="200" cy="324" r="2.6" fill="currentColor" />
+    </svg>
+
+    <svg
+      class="absolute inset-0 w-full h-full text-[var(--accent-gold)] opacity-26 celestial-astrolabe-cw"
+      viewBox="0 0 400 400"
+      fill="none"
+    >
+      <circle cx="200" cy="200" r="60" stroke="currentColor" stroke-width="0.75" stroke-dasharray="5 7" />
+    </svg>
+  </div>
+</div>

@@ -1,0 +1,308 @@
+---
+import { siteConfig } from '../config/site';
+import SealStamp from './SealStamp.astro';
+import CelestialAstrolabe from './CelestialAstrolabe.astro';
+import OrnateCorners from './OrnateCorners.astro';
+import { withBase } from '../utils/url';
+
+const poeticPairs = [
+  { top: '纸上淡墨三两笔', bottom: siteConfig.heroPoeticLine },
+  { top: '孤灯照雪千山静', bottom: '星汉垂野万里明' },
+  { top: '疏影横斜冰月浅', bottom: '闲敲落子听风声' },
+  { top: '山高月小云岚散', bottom: '袖里星霜入墨来' },
+];
+---
+
+<section
+  id="ink-sky-hero"
+  class="relative w-full min-h-[92vh] pt-24 pb-16 flex items-center overflow-hidden"
+>
+  <!-- 日间水墨雪山画作背景 -->
+  <div
+    class="pointer-events-none absolute inset-0 opacity-100 dark:opacity-0 transition-opacity duration-700"
+    aria-hidden="true"
+  >
+    <img
+      src={withBase('/images/hero-ink-snow.png')}
+      alt=""
+      class="w-full h-full object-cover object-right hero-art-animate select-none"
+      data-hero-parallax
+    />
+    <div
+      class="absolute inset-0"
+      style="background: linear-gradient(95deg, rgba(246, 244, 238, 0.95) 0%, rgba(246, 244, 238, 0.78) 44%, rgba(246, 244, 238, 0.14) 80%, rgba(246, 244, 238, 0.04) 100%);"
+    ></div>
+  </div>
+
+  <!-- 夜间墨夜星河画作背景 -->
+  <div
+    class="pointer-events-none absolute inset-0 opacity-0 dark:opacity-100 transition-opacity duration-700"
+    aria-hidden="true"
+  >
+    <img
+      src={withBase('/images/hero-starry-ink.png')}
+      alt=""
+      class="w-full h-full object-cover object-right hero-art-animate select-none"
+      data-hero-parallax
+    />
+    <div
+      class="absolute inset-0"
+      style="background: linear-gradient(95deg, rgba(6, 10, 20, 0.92) 0%, rgba(6, 10, 20, 0.72) 45%, rgba(6, 10, 20, 0.2) 80%, rgba(6, 10, 20, 0.06) 100%);"
+    ></div>
+  </div>
+
+  <!-- 右侧背景三层旋转星盘 / 素月金轮 -->
+  <CelestialAstrolabe
+    class="absolute right-[-60px] sm:right-[4%] top-1/2 -translate-y-1/2 w-[360px] h-[360px] sm:w-[480px] sm:h-[480px] lg:w-[560px] lg:h-[560px] z-[2]"
+  />
+
+  <!-- 底部多层 SVG 水墨山峦与无缝云雾羽化衔接 -->
+  <svg
+    class="pointer-events-none absolute inset-x-0 bottom-0 w-full h-36 sm:h-52 z-[3]"
+    viewBox="0 0 1440 240"
+    preserveAspectRatio="none"
+    aria-hidden="true"
+  >
+    <path
+      d="M0 175 C210 112, 420 96, 620 140 C830 184, 1060 92, 1260 126 C1345 140, 1400 150, 1440 135 L1440 240 L0 240 Z"
+      fill="var(--mountain-far)"
+    />
+    <path
+      d="M0 198 C190 160, 360 148, 540 178 C740 206, 920 144, 1140 170 C1280 186, 1370 162, 1440 174 L1440 240 L0 240 Z"
+      fill="var(--mountain-mid)"
+    />
+    <path
+      d="M0 218 C240 200, 480 214, 720 198 C960 182, 1210 210, 1440 196 L1440 240 L0 240 Z"
+      fill="var(--mountain-near)"
+    />
+  </svg>
+
+  <div
+    class="pointer-events-none absolute inset-x-0 -bottom-1 h-48 z-[4]"
+    style="background: linear-gradient(to top, var(--bg-base) 18%, color-mix(in srgb, var(--bg-base) 68%, transparent) 55%, transparent 100%);"
+    aria-hidden="true"
+  ></div>
+
+  <!-- 前景内容主体 -->
+  <div class="relative z-10 w-full max-w-6xl mx-auto px-5 sm:px-8 flex items-center justify-between gap-10">
+    <div class="max-w-2xl space-y-6">
+      <!-- 鎏金卷首徽标 -->
+      <div class="flex flex-wrap items-center gap-3 hero-stagger" style="--stagger-delay: 40ms;">
+        <span class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-xs font-medium border border-[color-mix(in_srgb,var(--accent-gold)_45%,transparent)] bg-[var(--accent-gold-soft)] text-[var(--accent-primary)] dark:text-[var(--accent-gold)] backdrop-blur-md shadow-xs">
+          <span class="text-[10px]" aria-hidden="true">✦</span>
+          <span>{siteConfig.author.role}</span>
+        </span>
+        <span class="text-xs text-[var(--text-secondary)]">
+          {siteConfig.author.affiliation} · {siteConfig.author.location}
+        </span>
+      </div>
+
+      <!-- 主标题 + 朱砂落印 -->
+      <div class="space-y-3 hero-stagger" style="--stagger-delay: 140ms;">
+        <div class="flex items-center gap-4">
+          <h1 class="font-serif-ink text-5xl sm:text-7xl font-bold tracking-wider text-shimmer-ink hero-title-luminous leading-tight">
+            {siteConfig.author.name}
+          </h1>
+          <SealStamp text={siteConfig.sealText} size="md" class="translate-y-1 scale-110 seal-stamp-drop" />
+        </div>
+        <p class="font-serif-ink text-sm sm:text-base tracking-[0.28em] text-[var(--accent-gold)]">
+          {siteConfig.siteTitle} · {siteConfig.siteSubtitle}
+        </p>
+      </div>
+
+      <!-- 鎏金左饰线诗意简介 -->
+      <div
+        class="relative pl-4 border-l-2 border-[color-mix(in_srgb,var(--accent-gold)_60%,transparent)] hero-stagger"
+        style="--stagger-delay: 240ms;"
+      >
+        <p class="text-base sm:text-[17.5px] leading-relaxed text-[var(--text-secondary)] max-w-xl">
+          {siteConfig.author.bio}
+        </p>
+      </div>
+
+      <!-- 关注领域玻璃标签 -->
+      <div class="flex flex-wrap items-center gap-2 pt-1 hero-stagger" style="--stagger-delay: 320ms;">
+        {siteConfig.author.interests.map((topic) => (
+          <span class="px-3 py-1 rounded-full text-xs border border-[color-mix(in_srgb,var(--accent-gold)_28%,var(--border-ink))] bg-[var(--bg-paper)] backdrop-blur-md text-[var(--text-secondary)] shadow-xs">
+            {topic}
+          </span>
+        ))}
+      </div>
+
+      <!-- 磁吸行动按钮与社交入口 -->
+      <div class="flex flex-wrap items-center gap-3.5 pt-2 hero-stagger" style="--stagger-delay: 420ms;">
+        <a
+          href={withBase('/blog')}
+          data-magnetic
+          class="btn-luminous inline-flex items-center gap-2 px-6 py-2.5 rounded-full text-sm font-medium text-white dark:text-[#060A14]"
+        >
+          <span>展卷读文</span>
+          <span aria-hidden="true">→</span>
+        </a>
+
+        <a
+          href={withBase('/projects')}
+          data-magnetic
+          class="inline-flex items-center gap-2 px-6 py-2.5 rounded-full text-sm font-medium border border-[color-mix(in_srgb,var(--accent-gold)_40%,var(--border-strong))] bg-[var(--bg-paper)] backdrop-blur-md text-[var(--text-ink)] hover:border-[var(--accent-gold)] hover:bg-[var(--bg-hover)] transition-all"
+        >
+          <span>造物与项目</span>
+        </a>
+
+        <div class="flex flex-wrap items-center gap-3.5 sm:ml-2 text-xs text-[var(--text-secondary)]">
+          {siteConfig.socials.map((item) => (
+            <a
+              href={withBase(item.href)}
+              target={item.external ? '_blank' : undefined}
+              rel={item.external ? 'noopener noreferrer' : undefined}
+              class="hover:text-[var(--accent-primary)] underline decoration-transparent hover:decoration-current underline-offset-4 transition-all"
+            >
+              {item.label}
+            </a>
+          ))}
+          {siteConfig.author.email && (
+            <button
+              type="button"
+              data-copy-email={siteConfig.author.email}
+              class="hover:text-[var(--accent-primary)] underline decoration-dotted underline-offset-4 cursor-pointer transition-colors"
+              title={`复制邮箱：${siteConfig.author.email}`}
+            >
+              邮箱联系
+            </button>
+          )}
+        </div>
+      </div>
+
+      <!-- 交互彩蛋轻提示 -->
+      <p class="text-[11px] text-[var(--text-muted)] hero-stagger" style="--stagger-delay: 520ms;">
+        <span class="text-[var(--accent-gold)] mr-1" aria-hidden="true">✦</span>
+        <span>交互彩蛋：长按空白处可聚雪/聚星蓄力爆开，双击或点击顶栏「唤雪 / 召流星」可赏天象奇观</span>
+      </p>
+    </div>
+
+    <!-- 右侧可交互竖排鎏金诗签匾额（点击换诗） -->
+    <button
+      type="button"
+      id="hero-poetic-plaque"
+      data-poetic-pairs={JSON.stringify(poeticPairs)}
+      data-tilt-card
+      class="hidden lg:flex relative celestial-card luxury-card rounded-2xl px-6 py-8 flex-col items-center gap-4 select-none shrink-0 cursor-pointer text-left hero-stagger"
+      style="--stagger-delay: 360ms;"
+      title="点击切换雪夜星河诗签"
+      aria-label="竖排诗签匾额，点击可切换诗联"
+    >
+      <OrnateCorners size="sm" />
+      <span class="w-1.5 h-1.5 rotate-45 bg-[var(--accent-gold)] opacity-85"></span>
+
+      <div
+        id="poetic-plaque-lines"
+        class="flex flex-row-reverse items-start gap-4 py-1 transition-all duration-300"
+      >
+        <p class="font-kai-ink vertical-poetry text-[15px] text-[var(--text-ink)] leading-loose" data-poem-top>
+          {poeticPairs[0].top}
+        </p>
+        <p class="font-kai-ink vertical-poetry text-[15px] text-[var(--accent-gold)] leading-loose pt-6" data-poem-bottom>
+          {poeticPairs[0].bottom}
+        </p>
+      </div>
+
+      <span class="px-1.5 py-0.5 rounded-[2px] border border-[var(--seal-red)] text-[var(--seal-red)] bg-[var(--seal-bg)] text-[9px] font-serif-ink flex items-center justify-center">
+        换签
+      </span>
+    </button>
+  </div>
+
+  <!-- 底部居中卷轴下滑引导 -->
+  <a
+    href="#home-blog"
+    class="absolute bottom-6 left-1/2 -translate-x-1/2 z-20 inline-flex flex-col items-center gap-1 text-[11px] tracking-[0.24em] text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors"
+    aria-label="向下浏览精选内容"
+  >
+    <span class="font-serif-ink">下行览卷</span>
+    <svg class="w-4 h-4 animate-bounce" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  </a>
+</section>
+
+<script is:inline>
+  (() => {
+    const emailBtn = document.querySelector('[data-copy-email]');
+    if (emailBtn) {
+      const originalText = emailBtn.textContent;
+      emailBtn.addEventListener('click', async () => {
+        const email = emailBtn.getAttribute('data-copy-email');
+        if (!email) return;
+        try {
+          await navigator.clipboard.writeText(email);
+          emailBtn.textContent = '已复制邮箱 ✓';
+          setTimeout(() => {
+            emailBtn.textContent = originalText;
+          }, 1800);
+        } catch {
+          window.location.href = `mailto:${email}`;
+        }
+      });
+    }
+
+    // 竖排诗签点击轮换
+    const plaque = document.getElementById('hero-poetic-plaque');
+    const linesWrap = document.getElementById('poetic-plaque-lines');
+    if (plaque && linesWrap) {
+      let pairs = [];
+      try {
+        pairs = JSON.parse(plaque.getAttribute('data-poetic-pairs') || '[]');
+      } catch {}
+      let index = 0;
+      const topEl = plaque.querySelector('[data-poem-top]');
+      const bottomEl = plaque.querySelector('[data-poem-bottom]');
+
+      plaque.addEventListener('click', () => {
+        if (!pairs.length || !topEl || !bottomEl) return;
+        index = (index + 1) % pairs.length;
+        linesWrap.style.opacity = '0';
+        linesWrap.style.filter = 'blur(3px)';
+        setTimeout(() => {
+          topEl.textContent = pairs[index].top;
+          bottomEl.textContent = pairs[index].bottom;
+          linesWrap.style.opacity = '1';
+          linesWrap.style.filter = 'blur(0)';
+        }, 200);
+      });
+    }
+
+    // Hero 鼠标视差（背景画卷与立体星盘协同微动）
+    const hero = document.getElementById('ink-sky-hero');
+    const layers = Array.from(document.querySelectorAll('[data-hero-parallax]'));
+    const astrolabe = document.querySelector('[data-astrolabe-tilt]');
+    if (!hero) return;
+
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) return;
+
+    hero.addEventListener(
+      'pointermove',
+      (e) => {
+        const rect = hero.getBoundingClientRect();
+        const nx = (e.clientX - rect.left) / Math.max(rect.width, 1) - 0.5;
+        const ny = (e.clientY - rect.top) / Math.max(rect.height, 1) - 0.5;
+
+        for (const img of layers) {
+          if (img instanceof HTMLElement) {
+            img.style.objectPosition = `${100 - nx * 4}% ${50 + ny * 4}%`;
+          }
+        }
+
+        if (astrolabe instanceof HTMLElement) {
+          astrolabe.style.transform = `translate3d(${nx * 18}px, ${ny * 14}px, 0) rotateX(${-ny * 6}deg) rotateY(${nx * 6}deg)`;
+        }
+      },
+      { passive: true }
+    );
+
+    hero.addEventListener('pointerleave', () => {
+      if (astrolabe instanceof HTMLElement) {
+        astrolabe.style.transform = '';
+      }
+    });
+  })();
+</script>

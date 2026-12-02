@@ -1,0 +1,96 @@
+---
+interface Props {
+  class?: string;
+}
+const { class: className = '' } = Astro.props;
+---
+
+<button
+  type="button"
+  data-theme-toggle
+  class:list={[
+    'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-ink)]',
+    'bg-[var(--bg-paper)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]',
+    'text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-ink)]',
+    'transition-all cursor-pointer select-none shadow-sm',
+    className,
+  ]}
+  aria-label="切换水墨素雪日间模式与墨夜星空夜间模式"
+  title="点击切换素雪日间 / 星空夜间（水墨扩散转场）"
+>
+  <!-- 日间显示：雪晶图标 -->
+  <span class="inline-flex dark:hidden items-center gap-1.5">
+    <svg class="w-3.5 h-3.5 text-[var(--accent-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+      <path d="M12 2v20M4.93 7l14.14 10M19.07 7L4.93 17" />
+      <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+    </svg>
+    <span class="hidden sm:inline">素雪</span>
+  </span>
+
+  <!-- 夜间显示：弯月星辰图标 -->
+  <span class="hidden dark:inline-flex items-center gap-1.5">
+    <svg class="w-3.5 h-3.5 text-[var(--accent-gold)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+      <path d="M17 5l.5 1.5L19 7l-1.5.5L17 9l-.5-1.5L15 7l1.5-.5L17 5z" fill="currentColor" stroke="none" />
+    </svg>
+    <span class="hidden sm:inline">星空</span>
+  </span>
+</button>
+
+<script is:inline>
+  if (!window.__inkThemeBound) {
+    window.__inkThemeBound = true;
+    document.addEventListener('click', (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const btn = target.closest('[data-theme-toggle]');
+      if (!btn) return;
+
+      const root = document.documentElement;
+      const nextIsDark = !root.classList.contains('dark');
+      const applyTheme = () => {
+        root.classList.toggle('dark', nextIsDark);
+        try {
+          localStorage.setItem('theme', nextIsDark ? 'dark' : 'light');
+        } catch {}
+        window.dispatchEvent(
+          new CustomEvent('theme-change', { detail: { theme: nextIsDark ? 'dark' : 'light' } })
+        );
+      };
+
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!document.startViewTransition || reduced) {
+        applyTheme();
+        return;
+      }
+
+      const rect = btn.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const endRadius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y)
+      );
+
+      const transition = document.startViewTransition(() => {
+        applyTheme();
+      });
+
+      transition.ready.then(() => {
+        document.documentElement.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${endRadius}px at ${x}px ${y}px)`,
+            ],
+          },
+          {
+            duration: 560,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            pseudoElement: '::view-transition-new(root)',
+          }
+        );
+      });
+    });
+  }
+</script>

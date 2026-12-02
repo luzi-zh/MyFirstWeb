@@ -1,0 +1,136 @@
+---
+interface Props {
+  hasProjects?: boolean;
+}
+
+const { hasProjects = false } = Astro.props;
+
+const chapters = hasProjects
+  ? [
+      { id: 'ink-sky-hero', label: '卷首' },
+      { id: 'home-blog', label: '卷壹 · 博客' },
+      { id: 'home-explore', label: '卷贰 · 造物' },
+      { id: 'home-life', label: '卷叁 · 岁时' },
+    ]
+  : [
+      { id: 'ink-sky-hero', label: '卷首' },
+      { id: 'home-blog', label: '卷壹 · 博客' },
+      { id: 'home-life', label: '卷贰 · 岁时' },
+    ];
+---
+
+<!-- 桌面端右侧悬浮东方星轨章节游标 -->
+<nav
+  id="scroll-constellation-nav"
+  class="hidden xl:flex fixed right-6 top-1/2 -translate-y-1/2 z-30 flex-col items-end gap-5 select-none"
+  aria-label="首页章节星轨导航"
+>
+  <div class="relative flex flex-col items-end gap-5 pr-2">
+    <!-- 底轨细线 -->
+    <div
+      class="pointer-events-none absolute right-[13px] top-2 bottom-2 w-[1px] bg-[var(--border-ink)]"
+      aria-hidden="true"
+    ></div>
+
+    <!-- 随滚动进度增长的鎏金高亮进度线 -->
+    <div
+      id="constellation-progress-bar"
+      class="pointer-events-none absolute right-[13px] top-2 w-[1.5px] bg-gradient-to-b from-[var(--accent-gold)] to-[var(--accent-primary)] transition-all duration-150"
+      style="height: 0%;"
+      aria-hidden="true"
+    ></div>
+
+    {chapters.map((ch, idx) => (
+      <a
+        href={`#${ch.id}`}
+        data-constellation-link={ch.id}
+        class="group relative flex items-center gap-3 py-0.5 text-xs transition-colors"
+      >
+        <span
+          data-constellation-label
+          class="px-2 py-0.5 rounded-full bg-[color-mix(in_srgb,var(--bg-base)_82%,transparent)] backdrop-blur-md border border-transparent text-[11px] font-serif-ink text-[var(--text-muted)] opacity-60 group-hover:opacity-100 group-hover:text-[var(--accent-primary)] group-hover:border-[var(--border-ink)] transition-all"
+        >
+          {ch.label}
+        </span>
+
+        <span
+          data-constellation-dot
+          class:list={[
+            'relative z-10 w-3 h-3 rotate-45 border transition-all duration-300',
+            idx === 0
+              ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] scale-110 shadow-[0_0_10px_var(--accent-gold)]'
+              : 'border-[var(--border-strong)] bg-[var(--bg-base)] group-hover:border-[var(--accent-gold)]',
+          ]}
+        ></span>
+      </a>
+    ))}
+  </div>
+</nav>
+
+<script is:inline>
+  (() => {
+    const nav = document.getElementById('scroll-constellation-nav');
+    const progressBar = document.getElementById('constellation-progress-bar');
+    if (!nav) return;
+
+    const links = Array.from(nav.querySelectorAll('[data-constellation-link]'));
+    const items = links
+      .map((link) => {
+        const id = link.getAttribute('data-constellation-link');
+        const el = id ? document.getElementById(id) : null;
+        return {
+          id,
+          el,
+          link,
+          dot: link.querySelector('[data-constellation-dot]'),
+          label: link.querySelector('[data-constellation-label]'),
+        };
+      })
+      .filter((item) => item.el !== null);
+
+    if (items.length === 0) return;
+
+    const setActive = (activeId) => {
+      for (const item of items) {
+        const isCurrent = item.id === activeId;
+        if (item.dot) {
+          item.dot.classList.toggle('border-[var(--accent-gold)]', isCurrent);
+          item.dot.classList.toggle('bg-[var(--accent-gold)]', isCurrent);
+          item.dot.classList.toggle('scale-110', isCurrent);
+          item.dot.classList.toggle('shadow-[0_0_10px_var(--accent-gold)]', isCurrent);
+          item.dot.classList.toggle('border-[var(--border-strong)]', !isCurrent);
+          item.dot.classList.toggle('bg-[var(--bg-base)]', !isCurrent);
+        }
+        if (item.label) {
+          item.label.classList.toggle('opacity-100', isCurrent);
+          item.label.classList.toggle('text-[var(--accent-gold)]', isCurrent);
+          item.label.classList.toggle('border-[color-mix(in_srgb,var(--accent-gold)_38%,transparent)]', isCurrent);
+          item.label.classList.toggle('opacity-60', !isCurrent);
+          item.label.classList.toggle('text-[var(--text-muted)]', !isCurrent);
+          item.label.classList.toggle('border-transparent', !isCurrent);
+        }
+      }
+    };
+
+    const updateOnScroll = () => {
+      const docHeight = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      const pct = Math.min(100, Math.max(0, (window.scrollY / docHeight) * 100));
+      if (progressBar) {
+        progressBar.style.height = `calc(${pct.toFixed(1)}% - 8px)`;
+      }
+
+      const probe = window.scrollY + window.innerHeight * 0.35;
+      let activeId = items[0].id;
+      for (const item of items) {
+        if (item.el && item.el.offsetTop <= probe) {
+          activeId = item.id;
+        }
+      }
+      setActive(activeId);
+    };
+
+    updateOnScroll();
+    window.addEventListener('scroll', updateOnScroll, { passive: true });
+    window.addEventListener('resize', updateOnScroll, { passive: true });
+  })();
+</script>

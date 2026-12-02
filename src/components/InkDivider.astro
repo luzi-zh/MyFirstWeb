@@ -1,0 +1,49 @@
+---
+interface Props {
+  ornament?: 'star' | 'snow' | 'none';
+  class?: string;
+}
+
+const { ornament = 'none', class: className = '' } = Astro.props;
+---
+
+<div class:list={['flex items-center gap-3 my-6 select-none', className]} aria-hidden="true">
+  <div
+    class="h-[1px] flex-1 opacity-60"
+    style="background: linear-gradient(90deg, transparent 0%, var(--accent-primary) 55%, var(--accent-gold) 100%);"
+  ></div>
+
+  <!-- 左侧祥云卷草纹 -->
+  <svg class="w-8 h-3 text-[var(--accent-gold)] opacity-75 shrink-0" viewBox="0 0 40 14" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round">
+    <path d="M2 7h14c4 0 5-4 9-4 3 0 4.5 2 4.5 4s-1.5 4-4.5 4c-2.2 0-3.2-1.4-3.2-2.6 0-1.1.9-1.9 2-1.9 1 0 1.6.7 1.6 1.4" />
+  </svg>
+
+  <!-- 居中鎏金菱形星雪徽 -->
+  <span class="relative inline-flex items-center justify-center w-6 h-6 rotate-45 border border-[color-mix(in_srgb,var(--accent-gold)_55%,transparent)] bg-[var(--accent-gold-soft)] rounded-[3px]">
+    <span class="-rotate-45 flex items-center justify-center">
+      {ornament === 'star' && (
+        <svg class="w-3.5 h-3.5 text-[var(--accent-gold)]" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2l2.1 7.9L22 12l-7.9 2.1L12 22l-2.1-7.9L2 12l7.9-2.1L12 2z" />
+        </svg>
+      )}
+      {ornament === 'snow' && (
+        <svg class="w-3.5 h-3.5 text-[var(--accent-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <path d="M12 2v20M4.93 7l14.14 10M19.07 7L4.93 17" />
+        </svg>
+      )}
+      {ornament === 'none' && (
+        <span class="w-1.5 h-1.5 rounded-full bg-[var(--accent-gold)]"></span>
+      )}
+    </span>
+  </span>
+
+  <!-- 右侧镜像祥云卷草纹 -->
+  <svg class="w-8 h-3 text-[var(--accent-gold)] opacity-75 shrink-0 -scale-x-100" viewBox="0 0 40 14" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round">
+    <path d="M2 7h14c4 0 5-4 9-4 3 0 4.5 2 4.5 4s-1.5 4-4.5 4c-2.2 0-3.2-1.4-3.2-2.6 0-1.1.9-1.9 2-1.9 1 0 1.6.7 1.6 1.4" />
+  </svg>
+
+  <div
+    class="h-[1px] flex-1 opacity-60"
+    style="background: linear-gradient(90deg, var(--accent-gold) 0%, var(--accent-primary) 45%, transparent 100%);"
+  ></div>
+</div>

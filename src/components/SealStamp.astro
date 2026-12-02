@@ -1,0 +1,21 @@
+---
+interface Props {
+  text: string;
+  size?: 'sm' | 'md';
+  class?: string;
+}
+
+const { text, size = 'md', class: className = '' } = Astro.props;
+
+const sizeClasses =
+  size === 'sm'
+    ? 'px-1.5 py-0.5 text-[11px] leading-tight rounded-[3px]'
+    : 'px-2 py-1 text-xs leading-tight rounded-[4px]';
+---
+
+<span
+  class:list={['seal-stamp inline-flex items-center justify-center font-semibold select-none', sizeClasses, className]}
+  aria-hidden="true"
+>
+  {text}
+</span>

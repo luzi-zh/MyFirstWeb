@@ -1,0 +1,217 @@
+---
+import BaseLayout from './BaseLayout.astro';
+import TableOfContents, { type TocHeading } from '../components/TableOfContents.astro';
+import GiscusComments from '../components/GiscusComments.astro';
+import InkDivider from '../components/InkDivider.astro';
+import OrnateCorners from '../components/OrnateCorners.astro';
+import { formatDate } from '../utils/date';
+import { withBase } from '../utils/url';
+
+interface NavPost {
+  id: string;
+  title: string;
+}
+
+interface Props {
+  title: string;
+  description: string;
+  pubDate: Date;
+  updatedDate?: Date;
+  category: string;
+  tags: string[];
+  cover?: string;
+  words: number;
+  minutes: number;
+  headings: TocHeading[];
+  prevPost?: NavPost | null;
+  nextPost?: NavPost | null;
+}
+
+const {
+  title,
+  description,
+  pubDate,
+  updatedDate,
+  category,
+  tags,
+  cover,
+  words,
+  minutes,
+  headings,
+  prevPost = null,
+  nextPost = null,
+} = Astro.props;
+---
+
+<BaseLayout title={title} description={description} readingMode={true}>
+  <article class="max-w-5xl mx-auto">
+    <!-- 顶部文章画卷元信息卡片 -->
+    <header class="celestial-card luxury-card rounded-2xl overflow-hidden mb-8">
+      <OrnateCorners size="sm" />
+
+      {cover && (
+        <div class="cover-frame relative h-44 sm:h-56 overflow-hidden">
+          <img src={withBase(cover)} alt={title} class="w-full h-full object-cover" />
+          <div
+            class="pointer-events-none absolute -inset-[2px]"
+            style="background: linear-gradient(to top, var(--bg-paper-solid) 4%, color-mix(in srgb, var(--bg-paper-solid) 45%, transparent) 55%, rgba(6, 10, 20, 0.25) 100%);"
+          ></div>
+        </div>
+      )}
+
+      <div class:list={['px-6 sm:px-9 pb-7 sm:pb-8 relative z-10', cover ? 'pt-3' : 'pt-7 sm:pt-8']}>
+        <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] mb-4">
+          <a href={withBase('/blog')} class="hover:text-[var(--accent-primary)] transition-colors">博客</a>
+          <span aria-hidden="true">/</span>
+          <a
+            href={withBase(`/categories/${encodeURIComponent(category)}`)}
+            class="px-2.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-primary)] font-medium hover:opacity-85 transition-opacity"
+          >
+            {category}
+          </a>
+        </div>
+
+        <h1 class="font-serif-ink text-2xl sm:text-4xl font-semibold leading-snug tracking-wide text-[var(--text-ink)]">
+          {title}
+        </h1>
+
+        {description && (
+          <p class="mt-3 text-base text-[var(--text-secondary)] leading-relaxed max-w-3xl">
+            {description}
+          </p>
+        )}
+
+        <div class="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--text-muted)]">
+          <time datetime={pubDate.toISOString()}>发布于 {formatDate(pubDate)}</time>
+          {updatedDate && (
+            <time datetime={updatedDate.toISOString()}>更新于 {formatDate(updatedDate)}</time>
+          )}
+          <span>约 {words} 字</span>
+          <span>预计阅读 {minutes} 分钟</span>
+        </div>
+
+        {tags.length > 0 && (
+          <div class="mt-4 flex flex-wrap items-center gap-2">
+            {tags.map((tag) => (
+              <a
+                href={withBase(`/tags/${encodeURIComponent(tag)}`)}
+                class="px-2.5 py-0.5 rounded-full text-xs border border-[var(--border-ink)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] transition-colors"
+              >
+                # {tag}
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+    </header>
+
+    <InkDivider ornament="snow" class="mb-8" />
+
+    <!-- 正文双栏：主阅读磨砂纸壳 + 桌面端右侧吸顶悬浮目录 -->
+    <div class="lg:grid lg:grid-cols-[minmax(0,1fr)_220px] lg:gap-10">
+      <div class="min-w-0">
+        <div class="lg:hidden">
+          <TableOfContents headings={headings} />
+        </div>
+
+        <div class="reading-glass-shell rounded-2xl px-5 py-7 sm:px-9 sm:py-10">
+          <div class="prose-ink" id="article-content">
+            <slot />
+          </div>
+        </div>
+
+        <!-- 上一篇 / 下一篇导航 -->
+        {(prevPost || nextPost) && (
+          <nav
+            class="mt-10 grid grid-cols-1 sm:grid-cols-2 gap-4"
+            aria-label="上下篇文章导航"
+          >
+            {prevPost ? (
+              <a
+                href={withBase(`/blog/${prevPost.id}`)}
+                class="celestial-card luxury-card celestial-card-hover rounded-xl p-4 block"
+              >
+                <span class="text-xs text-[var(--text-muted)]">← 较新一篇</span>
+                <p class="mt-1 font-serif-ink text-sm font-medium text-[var(--text-ink)] line-clamp-1">
+                  {prevPost.title}
+                </p>
+              </a>
+            ) : (
+              <div></div>
+            )}
+
+            {nextPost ? (
+              <a
+                href={withBase(`/blog/${nextPost.id}`)}
+                class="celestial-card luxury-card celestial-card-hover rounded-xl p-4 block sm:text-right"
+              >
+                <span class="text-xs text-[var(--text-muted)]">较早一篇 →</span>
+                <p class="mt-1 font-serif-ink text-sm font-medium text-[var(--text-ink)] line-clamp-1">
+                  {nextPost.title}
+                </p>
+              </a>
+            ) : (
+              <div></div>
+            )}
+          </nav>
+        )}
+
+        <GiscusComments />
+      </div>
+
+      <div class="hidden lg:block lg:sticky lg:top-24 self-start">
+        <TableOfContents headings={headings} />
+      </div>
+    </div>
+  </article>
+
+  <!-- 代码块顶栏与一键复制功能 -->
+  <script is:inline>
+    (() => {
+      const container = document.getElementById('article-content');
+      if (!container) return;
+
+      const blocks = container.querySelectorAll('pre.astro-code');
+      blocks.forEach((pre) => {
+        if (pre.parentElement?.classList.contains('code-block-wrapper')) return;
+
+        const lang = pre.getAttribute('data-language') || 'text';
+        const wrapper = document.createElement('div');
+        wrapper.className = 'code-block-wrapper';
+
+        const toolbar = document.createElement('div');
+        toolbar.className = 'code-block-toolbar';
+
+        const langBadge = document.createElement('span');
+        langBadge.textContent = lang.toUpperCase();
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'code-copy-btn';
+        copyBtn.textContent = '复制代码';
+        copyBtn.addEventListener('click', async () => {
+          const code = pre.querySelector('code')?.innerText ?? pre.innerText;
+          try {
+            await navigator.clipboard.writeText(code);
+            copyBtn.textContent = '已复制 ✓';
+            setTimeout(() => {
+              copyBtn.textContent = '复制代码';
+            }, 1600);
+          } catch {
+            copyBtn.textContent = '复制失败';
+            setTimeout(() => {
+              copyBtn.textContent = '复制代码';
+            }, 1600);
+          }
+        });
+
+        toolbar.appendChild(langBadge);
+        toolbar.appendChild(copyBtn);
+
+        pre.parentNode?.insertBefore(wrapper, pre);
+        wrapper.appendChild(toolbar);
+        wrapper.appendChild(pre);
+      });
+    })();
+  </script>
+</BaseLayout>

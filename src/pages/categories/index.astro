@@ -1,0 +1,50 @@
+---
+import { getCollection } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import PageBanner from '../../components/PageBanner.astro';
+import { withBase } from '../../utils/url';
+
+const posts = (await getCollection('blog', ({ data }) => !data.draft)).sort(
+  (a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf()
+);
+
+const categoryMap = new Map<string, typeof posts>();
+for (const post of posts) {
+  const list = categoryMap.get(post.data.category) ?? [];
+  list.push(post);
+  categoryMap.set(post.data.category, list);
+}
+const categories = Array.from(categoryMap.entries()).sort((a, b) => b[1].length - a[1].length);
+---
+
+<BaseLayout title="文章分类" description="按主题分类浏览全部博客文章。">
+  <PageBanner
+    title="分类归档"
+    subtitle={`共 ${categories.length} 个主题分类，涵盖 iOS 底层原理、开发实践与技术笔记`}
+    badge="主题分类"
+    poeticHint="分门别类 · 脉络清晰"
+  >
+    <div class="pt-2 text-xs text-[var(--text-muted)]">
+      <a href={withBase('/blog')} class="hover:text-[var(--accent-primary)]">← 返回全部博客</a>
+    </div>
+  </PageBanner>
+
+  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 reveal-on-scroll">
+    {categories.map(([category, items]) => (
+      <a
+        href={withBase(`/categories/${encodeURIComponent(category)}`)}
+        class="celestial-card celestial-card-hover ink-corner rounded-2xl p-5 block"
+      >
+        <div class="flex items-center justify-between">
+          <h2 class="font-serif-ink text-lg font-semibold text-[var(--text-ink)]">{category}</h2>
+          <span class="px-2.5 py-0.5 rounded-full text-xs bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+            {items.length} 篇
+          </span>
+        </div>
+        <p class="mt-2.5 text-xs text-[var(--text-muted)] line-clamp-1">
+          最新：{items[0].data.title}
+        </p>
+      </a>
+    ))}
+  </div>
+</BaseLayout>

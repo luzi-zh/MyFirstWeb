@@ -1,0 +1,88 @@
+---
+import { siteConfig } from '../config/site';
+
+const { giscus } = siteConfig;
+const isConfigured =
+  giscus.enabled &&
+  Boolean(giscus.repo.trim()) &&
+  Boolean(giscus.repoId.trim()) &&
+  Boolean(giscus.categoryId.trim());
+---
+
+<section class="mt-14 pt-8 border-t border-[var(--border-ink)]" aria-label="文章评论区">
+  <div class="flex items-center justify-between mb-5">
+    <h2 class="font-serif-ink text-lg font-semibold text-[var(--text-ink)]">
+      评论与交流
+    </h2>
+    <span class="text-xs text-[var(--text-muted)]">由 Giscus · GitHub Discussions 驱动</span>
+  </div>
+
+  {isConfigured ? (
+    <div id="giscus-container" class="min-h-[160px]" data-giscus-configured="true">
+      <script
+        is:inline
+        src="https://giscus.app/client.js"
+        data-repo={giscus.repo}
+        data-repo-id={giscus.repoId}
+        data-category={giscus.category}
+        data-category-id={giscus.categoryId}
+        data-mapping={giscus.mapping}
+        data-strict="0"
+        data-reactions-enabled="1"
+        data-emit-metadata="0"
+        data-input-position="top"
+        data-theme="preferred_color_scheme"
+        data-lang={giscus.lang}
+        data-loading="lazy"
+        crossorigin="anonymous"
+        async
+      ></script>
+    </div>
+  ) : (
+    <div class="paper-card rounded-xl p-5 text-sm text-[var(--text-secondary)] space-y-2">
+      <p class="font-medium text-[var(--text-ink)]">
+        评论区已预留（Giscus 待配置）
+      </p>
+      <p class="leading-relaxed text-xs sm:text-sm text-[var(--text-muted)]">
+        上线后只需在 GitHub 仓库开启 Discussions，前往
+        <a
+          href="https://giscus.app/zh-CN"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-[var(--accent-primary)] underline underline-offset-4"
+        >
+          giscus.app
+        </a>
+        获取配置参数，填入 <code class="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-xs">src/config/site.ts</code> 的
+        <code class="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-xs">giscus</code> 字段并设为启用，即可在此自动加载与明暗主题联动的评论框。
+      </p>
+    </div>
+  )}
+</section>
+
+{isConfigured && (
+  <script is:inline>
+    (() => {
+      const syncGiscusTheme = (theme) => {
+        const iframe = document.querySelector('iframe.giscus-frame');
+        if (!iframe || !iframe.contentWindow) return;
+        const giscusTheme = theme === 'dark' ? 'noborder_dark' : 'noborder_light';
+        iframe.contentWindow.postMessage(
+          { giscus: { setConfig: { theme: giscusTheme } } },
+          'https://giscus.app'
+        );
+      };
+
+      window.addEventListener('theme-change', (e) => {
+        const theme = e?.detail?.theme || (document.documentElement.classList.contains('dark') ? 'dark' : 'light');
+        syncGiscusTheme(theme);
+      });
+
+      window.addEventListener('message', (event) => {
+        if (event.origin !== 'https://giscus.app') return;
+        const isDark = document.documentElement.classList.contains('dark');
+        syncGiscusTheme(isDark ? 'dark' : 'light');
+      });
+    })();
+  </script>
+)}

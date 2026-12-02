@@ -1,0 +1,42 @@
+---
+import { getCollection } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import PageBanner from '../../components/PageBanner.astro';
+import { withBase } from '../../utils/url';
+
+const posts = await getCollection('blog', ({ data }) => !data.draft);
+const tagCounts = new Map<string, number>();
+
+for (const post of posts) {
+  for (const tag of post.data.tags) {
+    tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+  }
+}
+
+const tags = Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1]);
+---
+
+<BaseLayout title="文章标签" description="按标签维度检索博客文章。">
+  <PageBanner
+    title="标签索引"
+    subtitle={`共 ${tags.length} 个主题标签，串联起不同文章之间的灵感线索`}
+    badge="星点标签"
+    poeticHint="星罗棋布 · 触类旁通"
+  >
+    <div class="pt-2 text-xs text-[var(--text-muted)]">
+      <a href={withBase('/blog')} class="hover:text-[var(--accent-primary)]">← 返回全部博客</a>
+    </div>
+  </PageBanner>
+
+  <div class="celestial-card ink-corner rounded-2xl p-6 flex flex-wrap gap-3 reveal-on-scroll">
+    {tags.map(([tag, count]) => (
+      <a
+        href={withBase(`/tags/${encodeURIComponent(tag)}`)}
+        class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-sm border border-[var(--border-ink)] bg-[var(--bg-base)]/75 text-[var(--text-ink)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] transition-colors"
+      >
+        <span># {tag}</span>
+        <span class="text-xs text-[var(--accent-gold)]">{count}</span>
+      </a>
+    ))}
+  </div>
+</BaseLayout>

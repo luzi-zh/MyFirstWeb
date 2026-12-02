@@ -1,0 +1,1332 @@
+---
+interface Props {
+  readingMode?: boolean;
+}
+
+const { readingMode = false } = Astro.props;
+---
+
+<!-- 底层环境画布：背景飘雪（日间）与静谧星海/流星（夜间） -->
+<canvas
+  id="celestial-ink-canvas"
+  data-reading-mode={readingMode ? 'true' : 'false'}
+  class:list={[
+    'fixed inset-0 w-full h-full pointer-events-none z-[1] transition-opacity duration-500',
+    readingMode ? 'opacity-45' : 'opacity-95',
+  ]}
+  aria-hidden="true"
+></canvas>
+
+<!-- 顶层鼠标交互特效画布：离屏精灵加速（贝塞尔水墨落雪梅、星河彗尾、长按蓄力大爆开、天象奇观） -->
+<canvas
+  id="cursor-fx-canvas"
+  data-reading-mode={readingMode ? 'true' : 'false'}
+  class="fixed inset-0 w-full h-full pointer-events-none z-50"
+  aria-hidden="true"
+></canvas>
+
+<script is:inline>
+  (() => {
+    const bgCanvas = document.getElementById('celestial-ink-canvas');
+    const fxCanvas = document.getElementById('cursor-fx-canvas');
+    if (!(bgCanvas instanceof HTMLCanvasElement) || !(fxCanvas instanceof HTMLCanvasElement)) return;
+
+    const bgCtx = bgCanvas.getContext('2d');
+    const fxCtx = fxCanvas.getContext('2d');
+    if (!bgCtx || !fxCtx) return;
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const isReadingMode = bgCanvas.getAttribute('data-reading-mode') === 'true';
+
+    let motionEnabled = !reducedMotion.matches;
+    try {
+      const saved = localStorage.getItem('site-motion');
+      if (saved === 'off') motionEnabled = false;
+      if (saved === 'on') motionEnabled = true;
+    } catch {}
+
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    let bgDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    let fxDpr = Math.min(window.devicePixelRatio || 1, 2);
+    let rafId = 0;
+    let lastFrameTime = 0;
+
+    // ============================================================
+    // 1. 启动期离屏精灵预渲染（零每帧 shadowBlur 与路径重算）
+    // ============================================================
+    const traceSnowflakeBranches = (ctx, r, detailed) => {
+      for (let i = 0; i < 6; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI) / 3);
+
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(r, 0);
+        ctx.stroke();
+
+        const b1Pos = r * 0.56;
+        const b1Len = r * 0.34;
+        ctx.beginPath();
+        ctx.moveTo(b1Pos, 0);
+        ctx.lineTo(b1Pos + b1Len * 0.65, -b1Len * 0.68);
+        ctx.moveTo(b1Pos, 0);
+        ctx.lineTo(b1Pos + b1Len * 0.65, b1Len * 0.68);
+        ctx.stroke();
+
+        if (detailed) {
+          const b2Pos = r * 0.32;
+          const b2Len = r * 0.25;
+          ctx.beginPath();
+          ctx.moveTo(b2Pos, 0);
+          ctx.lineTo(b2Pos + b2Len * 0.62, -b2Len * 0.66);
+          ctx.moveTo(b2Pos, 0);
+          ctx.lineTo(b2Pos + b2Len * 0.62, b2Len * 0.66);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+
+      if (detailed) {
+        const hexR = r * 0.24;
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3;
+          const px = Math.cos(a) * hexR;
+          const py = Math.sin(a) * hexR;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+    };
+
+    const createSnowSprite = (size, detailed) => {
+      const cv = document.createElement('canvas');
+      cv.width = size;
+      cv.height = size;
+      const c = cv.getContext('2d');
+      if (!c) return cv;
+
+      const half = size / 2;
+      const r = half * 0.72;
+      c.translate(half, half);
+      c.lineCap = 'round';
+      c.lineJoin = 'round';
+
+      const baseWidth = detailed ? Math.max(2.2, r * 0.085) : Math.max(1.8, r * 0.14);
+
+      c.save();
+      c.shadowColor = 'rgba(30, 54, 74, 0.42)';
+      c.shadowBlur = Math.max(3, r * 0.16);
+      c.strokeStyle = 'rgba(42, 74, 98, 0.58)';
+      c.lineWidth = baseWidth + (detailed ? 2.6 : 2.0);
+      traceSnowflakeBranches(c, r, detailed);
+      c.restore();
+
+      c.strokeStyle = 'rgba(255, 255, 255, 0.98)';
+      c.lineWidth = baseWidth;
+      traceSnowflakeBranches(c, r, detailed);
+
+      c.beginPath();
+      c.arc(0, 0, Math.max(1.4, r * (detailed ? 0.08 : 0.16)), 0, Math.PI * 2);
+      c.fillStyle = '#FFFFFF';
+      c.fill();
+
+      return cv;
+    };
+
+    const createPlumPetalSprite = (size) => {
+      const cv = document.createElement('canvas');
+      cv.width = size;
+      cv.height = size;
+      const c = cv.getContext('2d');
+      if (!c) return cv;
+
+      const half = size / 2;
+      c.translate(half, half);
+
+      const grad = c.createRadialGradient(-2, -3, 1, 0, 0, half * 0.65);
+      grad.addColorStop(0, '#E8736F');
+      grad.addColorStop(0.55, '#C43B40');
+      grad.addColorStop(1, '#9E262B');
+
+      c.beginPath();
+      c.moveTo(0, -half * 0.62);
+      c.bezierCurveTo(half * 0.52, -half * 0.3, half * 0.42, half * 0.48, 0, half * 0.55);
+      c.bezierCurveTo(-half * 0.42, half * 0.48, -half * 0.52, -half * 0.3, 0, -half * 0.62);
+      c.closePath();
+
+      c.fillStyle = grad;
+      c.fill();
+      c.strokeStyle = 'rgba(255, 232, 224, 0.55)';
+      c.lineWidth = 1.1;
+      c.stroke();
+
+      return cv;
+    };
+
+    const createStarSprite = (size, rgb, fourPoint) => {
+      const cv = document.createElement('canvas');
+      cv.width = size;
+      cv.height = size;
+      const c = cv.getContext('2d');
+      if (!c) return cv;
+
+      const half = size / 2;
+      const r = half * 0.84;
+      const spikes = fourPoint ? 4 : 5;
+      const innerRatio = fourPoint ? 0.25 : 0.44;
+      const step = Math.PI / spikes;
+
+      c.translate(half, half);
+      c.beginPath();
+      for (let i = 0; i < spikes * 2; i++) {
+        const rad = i % 2 === 0 ? r : r * innerRatio;
+        const angle = i * step;
+        const px = Math.cos(angle) * rad;
+        const py = Math.sin(angle) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+      c.fillStyle = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+      c.fill();
+
+      c.beginPath();
+      c.arc(0, 0, Math.max(1.2, r * 0.2), 0, Math.PI * 2);
+      c.fillStyle = '#FFFFFF';
+      c.fill();
+
+      return cv;
+    };
+
+    const createGoldFlareSprite = (size) => {
+      const cv = document.createElement('canvas');
+      cv.width = size;
+      cv.height = size;
+      const c = cv.getContext('2d');
+      if (!c) return cv;
+
+      const half = size / 2;
+      const r = half * 0.9;
+      c.translate(half, half);
+
+      // 主十字星芒尖刺
+      c.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const rad = i % 2 === 0 ? r : r * 0.12;
+        const a = (i * Math.PI) / 4;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+      c.fillStyle = '#F2D28B';
+      c.fill();
+
+      // 斜向小星芒
+      c.save();
+      c.rotate(Math.PI / 4);
+      c.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const rad = i % 2 === 0 ? r * 0.56 : r * 0.08;
+        const a = (i * Math.PI) / 4;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+      c.fillStyle = '#7CC4FA';
+      c.fill();
+      c.restore();
+
+      c.beginPath();
+      c.arc(0, 0, r * 0.14, 0, Math.PI * 2);
+      c.fillStyle = '#FFFFFF';
+      c.fill();
+
+      return cv;
+    };
+
+    const largeSnowSprite = createSnowSprite(128, true);
+    const smallSnowSprite = createSnowSprite(64, false);
+    const plumPetalSprite = createPlumPetalSprite(48);
+    const goldFlareSprite = createGoldFlareSprite(64);
+
+    const starPalette = [
+      [240, 245, 255], // 月白
+      [124, 196, 250], // 冰蓝
+      [240, 206, 130], // 星辉鎏金
+    ];
+    const starSprites4 = starPalette.map((rgb) => createStarSprite(48, rgb, true));
+    const starSprites5 = starPalette.map((rgb) => createStarSprite(48, rgb, false));
+
+    const drawSprite = (ctx, sprite, x, y, drawRadius, rot, alpha) => {
+      if (alpha <= 0.01 || drawRadius <= 0.5) return;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, alpha);
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.drawImage(sprite, -drawRadius, -drawRadius, drawRadius * 2, drawRadius * 2);
+      ctx.restore();
+    };
+
+    // ============================================================
+    // 2. 底层环境粒子
+    // ============================================================
+    const snowCount = isReadingMode ? 24 : 46;
+    const snowflakes = Array.from({ length: snowCount }, (_, idx) => {
+      const layer = idx % 3;
+      return {
+        x: Math.random() * width,
+        y: Math.random() * height,
+        r: layer === 0 ? 0.9 + Math.random() * 0.7 : layer === 1 ? 1.5 + Math.random() * 1.1 : 2.5 + Math.random() * 1.6,
+        speedY: layer === 0 ? 0.34 + Math.random() * 0.22 : layer === 1 ? 0.56 + Math.random() * 0.32 : 0.78 + Math.random() * 0.4,
+        drift: (Math.random() - 0.5) * 0.3,
+        phase: Math.random() * Math.PI * 2,
+        alpha: layer === 0 ? 0.28 : layer === 1 ? 0.46 : 0.62,
+        crystal: layer === 2 && idx % 4 === 0,
+      };
+    });
+
+    const starCount = isReadingMode ? 48 : 88;
+    const stars = Array.from({ length: starCount }, (_, idx) => {
+      const color = idx % 6 === 0 ? starPalette[2] : idx % 3 === 0 ? starPalette[1] : starPalette[0];
+      return {
+        x: Math.random() * width,
+        y: Math.random() * height,
+        vx: (Math.random() - 0.5) * 0.08,
+        vy: (Math.random() - 0.5) * 0.08,
+        r: 0.75 + Math.random() * 1.35,
+        phase: Math.random() * Math.PI * 2,
+        twinkleSpeed: 0.014 + Math.random() * 0.022,
+        baseAlpha: 0.34 + Math.random() * 0.56,
+        color,
+      };
+    });
+
+    let shootingStars = [];
+
+    // ============================================================
+    // 3. 顶层交互特效池（笔锋/彗尾、雪花/红梅/群星爆开、长按蓄力、奇观）
+    // ============================================================
+    const inkBrushTrail = [];
+    const starRibbonTrail = [];
+    const trailParticles = [];
+    const dayClickBlooms = [];
+    const burstParticles = [];
+    const inwardParticles = [];
+    const burstComets = [];
+    const spectacleParticles = [];
+    const spectacleMeteors = [];
+
+    const chargeState = {
+      active: false,
+      x: 0,
+      y: 0,
+      startTime: 0,
+      mode: 'day',
+      rot: 0,
+      spawnAcc: 0,
+    };
+
+    const spectacleState = {
+      active: false,
+      mode: 'day',
+      remainingFrames: 0,
+      spawnAcc: 0,
+    };
+
+    let lastBrushPoint = null;
+    let lastParticlePoint = null;
+    let lastMoveTime = 0;
+    let lastParticleSpawnTime = 0;
+    let fxHasContent = false;
+
+    const spawnTrailParticle = (x, y, vxHint, vyHint, mode) => {
+      if (mode === 'day') {
+        const roll = Math.random();
+        const kind = roll < 0.16 ? 'petal' : roll < 0.52 ? 'ink' : 'flake';
+        trailParticles.push({
+          mode: 'day',
+          kind,
+          x: x + (Math.random() - 0.5) * 8,
+          y: y + (Math.random() - 0.5) * 8,
+          vx: (Math.random() - 0.5) * 0.55 + vxHint * 0.02,
+          vy: (kind === 'petal' ? 0.65 : 0.45) + Math.random() * 0.65 + Math.max(0, vyHint * 0.015),
+          r:
+            kind === 'ink'
+              ? 1.3 + Math.random() * 1.4
+              : kind === 'petal'
+              ? 4.6 + Math.random() * 2.8
+              : 4.2 + Math.random() * 3.8,
+          rot: Math.random() * Math.PI,
+          vRot: (Math.random() - 0.5) * (kind === 'petal' ? 0.08 : 0.055),
+          swayPhase: Math.random() * Math.PI * 2,
+          life: 0,
+          maxLife: kind === 'petal' ? 50 + Math.random() * 18 : 38 + Math.random() * 16,
+        });
+      } else {
+        const colorIdx = Math.floor(Math.random() * 3);
+        trailParticles.push({
+          mode: 'night',
+          x: x + (Math.random() - 0.5) * 6,
+          y: y + (Math.random() - 0.5) * 6,
+          vx: (Math.random() - 0.5) * 0.55 + vxHint * 0.025,
+          vy: (Math.random() - 0.5) * 0.55 + vyHint * 0.025 - 0.1,
+          r: 3.4 + Math.random() * 4.0,
+          rot: Math.random() * Math.PI,
+          vRot: (Math.random() - 0.5) * 0.075,
+          twinklePhase: Math.random() * Math.PI * 2,
+          life: 0,
+          maxLife: 32 + Math.random() * 14,
+          colorIdx,
+          fourPoint: Math.random() < 0.72,
+        });
+      }
+
+      if (trailParticles.length > 44) {
+        trailParticles.splice(0, trailParticles.length - 44);
+      }
+    };
+
+    const spawnDaySnowBurst = (x, y, mega = false) => {
+      const count = mega ? 34 : 20;
+      for (let i = 0; i < count; i++) {
+        const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.34;
+        const speed = (mega ? 2.8 : 2.1) + Math.random() * (mega ? 6.2 : 4.5);
+        const kind =
+          i % 6 === 0 ? 'petal' : i % 5 === 0 ? 'ink' : i % 4 === 2 ? 'grain' : 'flake';
+        burstParticles.push({
+          mode: 'day',
+          kind,
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - (mega ? 1.1 : 0.6),
+          drag: 0.945,
+          gravity: kind === 'petal' ? 0.042 : 0.055,
+          r:
+            kind === 'ink'
+              ? 1.6 + Math.random() * 1.5
+              : kind === 'grain'
+              ? 2.0 + Math.random() * 1.5
+              : kind === 'petal'
+              ? 5.5 + Math.random() * 3.8
+              : (mega ? 7.5 : 6.2) + Math.random() * (mega ? 9.0 : 7.0),
+          rot: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 0.13,
+          life: 0,
+          maxLife: (mega ? 54 : 42) + Math.random() * 18,
+          large: kind === 'flake' && (mega || i % 3 === 0),
+        });
+      }
+
+      if (burstParticles.length > 90) {
+        burstParticles.splice(0, burstParticles.length - 90);
+      }
+    };
+
+    const spawnNightStarBurst = (x, y, mega = false) => {
+      const count = mega ? 36 : 20;
+      for (let i = 0; i < count; i++) {
+        const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+        const speed = (mega ? 2.8 : 2.2) + Math.random() * (mega ? 6.4 : 4.6);
+        const colorIdx = i % 3;
+        const isSpark = i % 4 === 0;
+        const isFlare = mega && i % 6 === 0;
+        burstParticles.push({
+          mode: 'night',
+          x,
+          y,
+          prevX: x,
+          prevY: y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          drag: 0.94,
+          gravity: 0.014,
+          r: isSpark ? 1.6 + Math.random() * 1.1 : isFlare ? 9 + Math.random() * 4 : 4.6 + Math.random() * 5.2,
+          rot: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 0.13,
+          life: 0,
+          maxLife: (mega ? 48 : 38) + Math.random() * 14,
+          colorIdx,
+          fourPoint: Math.random() < 0.72,
+          isSpark,
+          isFlare,
+        });
+      }
+
+      // 爆开时放出一两道径向星芒流星尾迹（绝非圆形光晕）
+      const cometCount = mega ? 4 : 1;
+      for (let c = 0; c < cometCount; c++) {
+        const angle = (c / cometCount) * Math.PI * 2 + Math.random() * 0.8;
+        const speed = (mega ? 8.5 : 6.5) + Math.random() * 3;
+        burstComets.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          life: 0,
+          maxLife: mega ? 24 : 18,
+          gold: c % 2 === 0,
+        });
+      }
+
+      if (burstParticles.length > 90) {
+        burstParticles.splice(0, burstParticles.length - 90);
+      }
+      if (burstComets.length > 10) {
+        burstComets.splice(0, burstComets.length - 10);
+      }
+    };
+
+    const triggerSpectacle = () => {
+      if (!motionEnabled) {
+        motionEnabled = true;
+        try {
+          localStorage.setItem('site-motion', 'on');
+        } catch {}
+        window.dispatchEvent(new CustomEvent('motion-change', { detail: { enabled: true } }));
+      }
+      const mode = document.documentElement.classList.contains('dark') ? 'night' : 'day';
+      spectacleState.active = true;
+      spectacleState.mode = mode;
+      spectacleState.remainingFrames = 160;
+      spectacleState.spawnAcc = 0;
+    };
+
+    window.addEventListener('trigger-spectacle', triggerSpectacle);
+
+    window.addEventListener('dblclick', (e) => {
+      const target = e.target;
+      if (target instanceof Element && target.closest('a, button, input, textarea, select, summary')) {
+        return;
+      }
+      triggerSpectacle();
+    });
+
+    window.addEventListener(
+      'pointermove',
+      (e) => {
+        if (!motionEnabled) return;
+        const mode = document.documentElement.classList.contains('dark') ? 'night' : 'day';
+        const now = performance.now();
+        const x = e.clientX;
+        const y = e.clientY;
+
+        if (chargeState.active) {
+          chargeState.x = x;
+          chargeState.y = y;
+        }
+
+        if (!lastBrushPoint) {
+          lastBrushPoint = { x, y };
+          lastParticlePoint = { x, y };
+          lastMoveTime = now;
+          lastParticleSpawnTime = now;
+          if (mode === 'day') {
+            inkBrushTrail.push({ x, y, speed: 6, life: 0, maxLife: 20, isBreak: true });
+          } else {
+            starRibbonTrail.push({ x, y, life: 0, maxLife: 16, isBreak: true });
+          }
+          spawnTrailParticle(x, y, 0, 0, mode);
+          return;
+        }
+
+        const dx = x - lastBrushPoint.x;
+        const dy = y - lastBrushPoint.y;
+        const dist = Math.hypot(dx, dy);
+        const dt = Math.max(1, now - lastMoveTime);
+
+        if (dist >= 9) {
+          const isBreak = dt > 120 || dist > 180;
+          if (mode === 'day') {
+            inkBrushTrail.push({
+              x,
+              y,
+              speed: Math.min(40, dist),
+              life: 0,
+              maxLife: 20,
+              isBreak,
+            });
+            if (inkBrushTrail.length > 26) {
+              inkBrushTrail.splice(0, inkBrushTrail.length - 26);
+            }
+          } else {
+            starRibbonTrail.push({
+              x,
+              y,
+              life: 0,
+              maxLife: 16,
+              isBreak,
+            });
+            if (starRibbonTrail.length > 18) {
+              starRibbonTrail.splice(0, starRibbonTrail.length - 18);
+            }
+          }
+          lastBrushPoint = { x, y };
+          lastMoveTime = now;
+        }
+
+        if (lastParticlePoint) {
+          const pdx = x - lastParticlePoint.x;
+          const pdy = y - lastParticlePoint.y;
+          const pdist = Math.hypot(pdx, pdy);
+          if (pdist >= 20 && now - lastParticleSpawnTime >= 24) {
+            spawnTrailParticle(x, y, pdx, pdy, mode);
+            lastParticlePoint = { x, y };
+            lastParticleSpawnTime = now;
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!motionEnabled || e.button !== 0) return;
+        const mode = document.documentElement.classList.contains('dark') ? 'night' : 'day';
+        chargeState.active = true;
+        chargeState.x = e.clientX;
+        chargeState.y = e.clientY;
+        chargeState.startTime = performance.now();
+        chargeState.mode = mode;
+        chargeState.rot = 0;
+        chargeState.spawnAcc = 0;
+      },
+      { passive: true }
+    );
+
+    const releaseCharge = (clientX, clientY) => {
+      if (!chargeState.active) return;
+      const heldMs = performance.now() - chargeState.startTime;
+      const mode = chargeState.mode;
+      const x = clientX ?? chargeState.x;
+      const y = clientY ?? chargeState.y;
+      chargeState.active = false;
+      inwardParticles.length = 0;
+
+      if (!motionEnabled) return;
+
+      if (heldMs >= 220) {
+        // 长按蓄力释放大爆开
+        if (mode === 'day') {
+          spawnDaySnowBurst(x, y, true);
+        } else {
+          spawnNightStarBurst(x, y, true);
+        }
+      } else {
+        // 短按点击：日间大白雪花先绽放再爆开；夜间群星绽放
+        if (mode === 'day') {
+          dayClickBlooms.push({
+            x,
+            y,
+            life: 0,
+            holdFrames: 15,
+            fadeFrames: 5,
+            maxR: 34,
+            rot: Math.random() * (Math.PI / 3),
+            vRot: 0.018,
+            bursted: false,
+          });
+          if (dayClickBlooms.length > 4) {
+            dayClickBlooms.shift();
+          }
+        } else {
+          spawnNightStarBurst(x, y, false);
+        }
+      }
+    };
+
+    window.addEventListener(
+      'pointerup',
+      (e) => {
+        releaseCharge(e.clientX, e.clientY);
+      },
+      { passive: true }
+    );
+
+    window.addEventListener('pointercancel', () => {
+      chargeState.active = false;
+      inwardParticles.length = 0;
+    });
+
+    window.addEventListener('blur', () => {
+      chargeState.active = false;
+      inwardParticles.length = 0;
+    });
+
+    const resize = () => {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      bgDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      fxDpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      bgCanvas.width = Math.max(1, Math.floor(width * bgDpr));
+      bgCanvas.height = Math.max(1, Math.floor(height * bgDpr));
+      fxCanvas.width = Math.max(1, Math.floor(width * fxDpr));
+      fxCanvas.height = Math.max(1, Math.floor(height * fxDpr));
+
+      bgCtx.setTransform(bgDpr, 0, 0, bgDpr, 0, 0);
+      fxCtx.setTransform(fxDpr, 0, 0, fxDpr, 0, 0);
+
+      for (const s of stars) {
+        if (s.x > width) s.x = Math.random() * width;
+        if (s.y > height) s.y = Math.random() * height;
+      }
+      for (const f of snowflakes) {
+        if (f.x > width) f.x = Math.random() * width;
+        if (f.y > height) f.y = Math.random() * height;
+      }
+    };
+
+    const drawBackground = (animate, dt) => {
+      bgCtx.clearRect(0, 0, width, height);
+      const isDark = document.documentElement.classList.contains('dark');
+
+      if (!isDark) {
+        for (const f of snowflakes) {
+          if (animate) {
+            f.phase += 0.018 * dt;
+            f.y += f.speedY * dt;
+            f.x += (Math.sin(f.phase) * 0.3 + f.drift) * dt;
+            if (f.y > height + 10) {
+              f.y = -10;
+              f.x = Math.random() * width;
+            }
+            if (f.x < -10) f.x = width + 10;
+            if (f.x > width + 10) f.x = -10;
+          }
+
+          if (f.crystal) {
+            drawSprite(bgCtx, smallSnowSprite, f.x, f.y, f.r * 2.1, f.phase * 0.35, f.alpha * 0.65);
+          } else {
+            bgCtx.beginPath();
+            bgCtx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+            bgCtx.fillStyle = `rgba(36, 80, 107, ${f.alpha * 0.36})`;
+            bgCtx.fill();
+          }
+        }
+      } else {
+        for (const s of stars) {
+          if (animate) {
+            s.phase += s.twinkleSpeed * dt;
+            s.x += s.vx * dt;
+            s.y += s.vy * dt;
+            if (s.x < 0) s.x = width;
+            if (s.x > width) s.x = 0;
+            if (s.y < 0) s.y = height;
+            if (s.y > height) s.y = 0;
+          }
+
+          const twinkle = animate ? 0.52 + 0.48 * Math.sin(s.phase) : 0.85;
+          const alpha = s.baseAlpha * twinkle;
+          bgCtx.beginPath();
+          bgCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+          bgCtx.fillStyle = `rgba(${s.color[0]}, ${s.color[1]}, ${s.color[2]}, ${alpha})`;
+          bgCtx.fill();
+        }
+
+        if (animate) {
+          if (shootingStars.length < 2 && Math.random() < (isReadingMode ? 0.002 : 0.008) * dt) {
+            shootingStars.push({
+              x: width * (0.35 + Math.random() * 0.6),
+              y: height * (0.04 + Math.random() * 0.32),
+              vx: -(4.2 + Math.random() * 2.8),
+              vy: 1.8 + Math.random() * 1.4,
+              life: 0,
+              maxLife: 38,
+            });
+          }
+          for (let i = shootingStars.length - 1; i >= 0; i--) {
+            const st = shootingStars[i];
+            const p = st.life / st.maxLife;
+            const alpha = Math.sin(p * Math.PI) * 0.85;
+            const tailX = st.x - st.vx * 11;
+            const tailY = st.y - st.vy * 11;
+            const grad = bgCtx.createLinearGradient(st.x, st.y, tailX, tailY);
+            grad.addColorStop(0, `rgba(255, 248, 228, ${alpha})`);
+            grad.addColorStop(0.35, `rgba(124, 196, 250, ${alpha * 0.65})`);
+            grad.addColorStop(1, 'rgba(124, 196, 250, 0)');
+            bgCtx.strokeStyle = grad;
+            bgCtx.lineWidth = 1.6;
+            bgCtx.beginPath();
+            bgCtx.moveTo(st.x, st.y);
+            bgCtx.lineTo(tailX, tailY);
+            bgCtx.stroke();
+
+            st.x += st.vx * dt;
+            st.y += st.vy * dt;
+            st.life += dt;
+            if (st.life >= st.maxLife) shootingStars.splice(i, 1);
+          }
+        }
+      }
+    };
+
+    const drawInkBrushTrail = (dt) => {
+      for (let i = inkBrushTrail.length - 1; i >= 0; i--) {
+        inkBrushTrail[i].life += dt;
+        if (inkBrushTrail[i].life >= inkBrushTrail[i].maxLife) {
+          inkBrushTrail.splice(i, 1);
+        }
+      }
+
+      if (inkBrushTrail.length < 2) return;
+
+      fxCtx.save();
+      fxCtx.lineCap = 'round';
+      fxCtx.lineJoin = 'round';
+
+      const len = inkBrushTrail.length;
+      for (let i = 1; i < len; i++) {
+        const prev = inkBrushTrail[i - 1];
+        const curr = inkBrushTrail[i];
+        if (curr.isBreak) continue;
+
+        const lifeRatio = 1 - curr.life / curr.maxLife;
+        if (lifeRatio <= 0.02) continue;
+
+        const taper = i / len;
+        const pressure = Math.max(0.28, 1 - curr.speed / 38);
+        const strokeW = (1.5 + 4.2 * pressure) * taper * lifeRatio;
+
+        // 二次贝塞尔中点插值，让水墨毛笔轨迹丝滑如行草
+        const next = inkBrushTrail[i + 1];
+        const mx = next && !next.isBreak ? (curr.x + next.x) * 0.5 : curr.x;
+        const my = next && !next.isBreak ? (curr.y + next.y) * 0.5 : curr.y;
+        const pmx = i >= 2 && !prev.isBreak ? (inkBrushTrail[i - 2].x + prev.x) * 0.5 : prev.x;
+        const pmy = i >= 2 && !prev.isBreak ? (inkBrushTrail[i - 2].y + prev.y) * 0.5 : prev.y;
+
+        fxCtx.beginPath();
+        fxCtx.moveTo(pmx, pmy);
+        fxCtx.quadraticCurveTo(prev.x, prev.y, mx, my);
+        fxCtx.strokeStyle = `rgba(32, 48, 62, ${lifeRatio * taper * 0.36})`;
+        fxCtx.lineWidth = strokeW;
+        fxCtx.stroke();
+
+        if (strokeW > 1.8) {
+          fxCtx.beginPath();
+          fxCtx.moveTo(pmx + 1.5, pmy + 1.2);
+          fxCtx.quadraticCurveTo(prev.x + 1.5, prev.y + 1.2, mx + 1.5, my + 1.2);
+          fxCtx.strokeStyle = `rgba(54, 86, 110, ${lifeRatio * taper * 0.2})`;
+          fxCtx.lineWidth = strokeW * 0.4;
+          fxCtx.stroke();
+        }
+      }
+
+      fxCtx.restore();
+    };
+
+    const drawStarRibbonTrail = (dt) => {
+      for (let i = starRibbonTrail.length - 1; i >= 0; i--) {
+        starRibbonTrail[i].life += dt;
+        if (starRibbonTrail[i].life >= starRibbonTrail[i].maxLife) {
+          starRibbonTrail.splice(i, 1);
+        }
+      }
+
+      if (starRibbonTrail.length < 2) return;
+
+      fxCtx.save();
+      fxCtx.lineCap = 'round';
+      fxCtx.lineJoin = 'round';
+
+      const len = starRibbonTrail.length;
+      for (let i = 1; i < len; i++) {
+        const prev = starRibbonTrail[i - 1];
+        const curr = starRibbonTrail[i];
+        if (curr.isBreak) continue;
+
+        const lifeRatio = 1 - curr.life / curr.maxLife;
+        if (lifeRatio <= 0.02) continue;
+        const taper = i / len;
+
+        const next = starRibbonTrail[i + 1];
+        const mx = next && !next.isBreak ? (curr.x + next.x) * 0.5 : curr.x;
+        const my = next && !next.isBreak ? (curr.y + next.y) * 0.5 : curr.y;
+        const pmx = i >= 2 && !prev.isBreak ? (starRibbonTrail[i - 2].x + prev.x) * 0.5 : prev.x;
+        const pmy = i >= 2 && !prev.isBreak ? (starRibbonTrail[i - 2].y + prev.y) * 0.5 : prev.y;
+
+        fxCtx.beginPath();
+        fxCtx.moveTo(pmx, pmy);
+        fxCtx.quadraticCurveTo(prev.x, prev.y, mx, my);
+        fxCtx.strokeStyle =
+          i % 3 === 0
+            ? `rgba(240, 206, 130, ${lifeRatio * taper * 0.45})`
+            : `rgba(124, 196, 250, ${lifeRatio * taper * 0.5})`;
+        fxCtx.lineWidth = Math.max(0.6, 2.0 * taper * lifeRatio);
+        fxCtx.stroke();
+      }
+
+      fxCtx.restore();
+    };
+
+    const drawDayClickBlooms = (dt) => {
+      for (let i = dayClickBlooms.length - 1; i >= 0; i--) {
+        const bloom = dayClickBlooms[i];
+        bloom.life += dt;
+        bloom.rot += bloom.vRot * dt;
+
+        const totalFrames = bloom.holdFrames + bloom.fadeFrames;
+        if (bloom.life >= totalFrames) {
+          dayClickBlooms.splice(i, 1);
+          continue;
+        }
+
+        if (!bloom.bursted && bloom.life >= bloom.holdFrames) {
+          bloom.bursted = true;
+          spawnDaySnowBurst(bloom.x, bloom.y, false);
+        }
+
+        let scale = 1;
+        let alpha = 1;
+
+        if (bloom.life < bloom.holdFrames) {
+          const t = bloom.life / bloom.holdFrames;
+          if (t < 0.45) {
+            const p = t / 0.45;
+            scale = 0.25 + 0.83 * (1 - Math.pow(1 - p, 3));
+          } else {
+            const p = (t - 0.45) / 0.55;
+            scale = 1.08 - 0.08 * p;
+          }
+          alpha = Math.min(1, 0.45 + t * 1.45);
+
+          if (t < 0.8) {
+            const ringR = bloom.maxR * 0.72 * (0.4 + t * 1.15);
+            fxCtx.beginPath();
+            fxCtx.arc(bloom.x, bloom.y, ringR, 0, Math.PI * 2);
+            fxCtx.strokeStyle = `rgba(36, 80, 107, ${(1 - t / 0.8) * 0.34})`;
+            fxCtx.lineWidth = 1.1;
+            fxCtx.stroke();
+          }
+        } else {
+          const t = (bloom.life - bloom.holdFrames) / bloom.fadeFrames;
+          scale = 1 + t * 0.24;
+          alpha = 1 - t;
+        }
+
+        drawSprite(fxCtx, largeSnowSprite, bloom.x, bloom.y, bloom.maxR * scale, bloom.rot, alpha);
+      }
+    };
+
+    const drawChargeVortex = (dt) => {
+      if (chargeState.active) {
+        const heldMs = performance.now() - chargeState.startTime;
+        if (heldMs >= 200) {
+          const progress = Math.min(1, (heldMs - 200) / 900);
+          chargeState.rot += (0.03 + progress * 0.05) * dt;
+          chargeState.spawnAcc += dt;
+
+          // 向中心旋涡持续吸入雪花/星芒
+          if (chargeState.spawnAcc >= 2.2 && inwardParticles.length < 28) {
+            chargeState.spawnAcc = 0;
+            const angle = Math.random() * Math.PI * 2;
+            const dist = 68 + Math.random() * 52;
+            inwardParticles.push({
+              mode: chargeState.mode,
+              angle,
+              dist,
+              speed: 1.8 + Math.random() * 1.4,
+              r: 4 + Math.random() * 4.5,
+              petal: chargeState.mode === 'day' && Math.random() < 0.25,
+              colorIdx: Math.floor(Math.random() * 3),
+            });
+          }
+
+          // 绘制中心蓄力核心与细环（绝非模糊大光晕）
+          if (chargeState.mode === 'day') {
+            drawSprite(
+              fxCtx,
+              largeSnowSprite,
+              chargeState.x,
+              chargeState.y,
+              18 + progress * 22,
+              chargeState.rot,
+              0.65 + progress * 0.35
+            );
+            fxCtx.beginPath();
+            fxCtx.arc(chargeState.x, chargeState.y, 26 + progress * 24, chargeState.rot, chargeState.rot + Math.PI * 1.35);
+            fxCtx.strokeStyle = `rgba(36, 80, 107, ${0.3 + progress * 0.3})`;
+            fxCtx.lineWidth = 1.25;
+            fxCtx.stroke();
+          } else {
+            drawSprite(
+              fxCtx,
+              goldFlareSprite,
+              chargeState.x,
+              chargeState.y,
+              16 + progress * 20,
+              chargeState.rot,
+              0.75 + progress * 0.25
+            );
+            fxCtx.beginPath();
+            fxCtx.arc(chargeState.x, chargeState.y, 24 + progress * 24, -chargeState.rot * 1.4, -chargeState.rot * 1.4 + Math.PI * 1.4);
+            fxCtx.strokeStyle = `rgba(240, 206, 130, ${0.38 + progress * 0.42})`;
+            fxCtx.lineWidth = 1.2;
+            fxCtx.stroke();
+          }
+        }
+      }
+
+      for (let i = inwardParticles.length - 1; i >= 0; i--) {
+        const ip = inwardParticles[i];
+        ip.dist -= ip.speed * dt;
+        ip.angle += 0.085 * dt;
+        if (ip.dist <= 4) {
+          inwardParticles.splice(i, 1);
+          continue;
+        }
+        const px = chargeState.x + Math.cos(ip.angle) * ip.dist;
+        const py = chargeState.y + Math.sin(ip.angle) * ip.dist;
+        const alpha = Math.min(1, ip.dist / 35);
+        if (ip.mode === 'day') {
+          drawSprite(
+            fxCtx,
+            ip.petal ? plumPetalSprite : smallSnowSprite,
+            px,
+            py,
+            ip.r,
+            ip.angle,
+            alpha * 0.9
+          );
+        } else {
+          drawSprite(fxCtx, starSprites4[ip.colorIdx], px, py, ip.r, ip.angle, alpha);
+        }
+      }
+    };
+
+    const drawSpectacle = (dt) => {
+      if (spectacleState.active) {
+        spectacleState.remainingFrames -= dt;
+        spectacleState.spawnAcc += dt;
+
+        if (spectacleState.mode === 'day') {
+          if (spectacleState.spawnAcc >= 1.5 && spectacleParticles.length < 85) {
+            spectacleState.spawnAcc = 0;
+            const isPetal = Math.random() < 0.26;
+            spectacleParticles.push({
+              kind: isPetal ? 'petal' : 'flake',
+              x: Math.random() * (width + 160) - 40,
+              y: -24,
+              vx: -(0.7 + Math.random() * 1.3),
+              vy: (isPetal ? 1.8 : 2.1) + Math.random() * 1.9,
+              r: isPetal ? 5.2 + Math.random() * 3.8 : 6.0 + Math.random() * 7.5,
+              rot: Math.random() * Math.PI * 2,
+              vRot: (Math.random() - 0.5) * 0.07,
+              swayPhase: Math.random() * Math.PI * 2,
+              large: !isPetal && Math.random() < 0.28,
+            });
+          }
+        } else {
+          if (spectacleState.spawnAcc >= 9 && spectacleMeteors.length < 8) {
+            spectacleState.spawnAcc = 0;
+            const speed = 10 + Math.random() * 5;
+            spectacleMeteors.push({
+              x: width * (0.2 + Math.random() * 0.95),
+              y: -20 + Math.random() * height * 0.25,
+              vx: -speed * 0.88,
+              vy: speed * 0.48,
+              len: 95 + Math.random() * 75,
+              life: 0,
+              maxLife: 48 + Math.random() * 18,
+              gold: Math.random() < 0.45,
+            });
+          }
+        }
+
+        if (spectacleState.remainingFrames <= 0) {
+          spectacleState.active = false;
+        }
+      }
+
+      // 更新奇观飘落雪花与红梅花瓣
+      for (let i = spectacleParticles.length - 1; i >= 0; i--) {
+        const sp = spectacleParticles[i];
+        sp.swayPhase += 0.06 * dt;
+        sp.x += (sp.vx + Math.sin(sp.swayPhase) * 0.65) * dt;
+        sp.y += sp.vy * dt;
+        sp.rot += sp.vRot * dt;
+
+        if (sp.y > height + 30 || sp.x < -40) {
+          spectacleParticles.splice(i, 1);
+          continue;
+        }
+
+        const fadeBottom = sp.y > height - 90 ? Math.max(0, (height - sp.y) / 90) : 1;
+        const sprite =
+          sp.kind === 'petal'
+            ? plumPetalSprite
+            : sp.large
+            ? largeSnowSprite
+            : smallSnowSprite;
+        drawSprite(fxCtx, sprite, sp.x, sp.y, sp.r, sp.rot, 0.92 * fadeBottom);
+      }
+
+      // 更新奇观银河流星雨
+      for (let i = spectacleMeteors.length - 1; i >= 0; i--) {
+        const m = spectacleMeteors[i];
+        m.life += dt;
+        if (m.life >= m.maxLife) {
+          spectacleMeteors.splice(i, 1);
+          continue;
+        }
+
+        m.x += m.vx * dt;
+        m.y += m.vy * dt;
+        const p = m.life / m.maxLife;
+        const alpha = Math.sin(p * Math.PI) * 0.95;
+
+        const norm = Math.hypot(m.vx, m.vy) || 1;
+        const tailX = m.x - (m.vx / norm) * m.len;
+        const tailY = m.y - (m.vy / norm) * m.len;
+
+        const grad = fxCtx.createLinearGradient(m.x, m.y, tailX, tailY);
+        grad.addColorStop(0, `rgba(255, 250, 236, ${alpha})`);
+        grad.addColorStop(
+          0.3,
+          m.gold ? `rgba(240, 206, 130, ${alpha * 0.85})` : `rgba(124, 196, 250, ${alpha * 0.85})`
+        );
+        grad.addColorStop(1, 'rgba(124, 196, 250, 0)');
+
+        fxCtx.beginPath();
+        fxCtx.moveTo(m.x, m.y);
+        fxCtx.lineTo(tailX, tailY);
+        fxCtx.strokeStyle = grad;
+        fxCtx.lineWidth = 2.2;
+        fxCtx.lineCap = 'round';
+        fxCtx.stroke();
+
+        drawSprite(fxCtx, goldFlareSprite, m.x, m.y, 7, m.life * 0.08, alpha);
+      }
+    };
+
+    const drawCursorFx = (dt) => {
+      const hasAny =
+        inkBrushTrail.length > 0 ||
+        starRibbonTrail.length > 0 ||
+        trailParticles.length > 0 ||
+        burstParticles.length > 0 ||
+        burstComets.length > 0 ||
+        dayClickBlooms.length > 0 ||
+        inwardParticles.length > 0 ||
+        chargeState.active ||
+        spectacleState.active ||
+        spectacleParticles.length > 0 ||
+        spectacleMeteors.length > 0;
+
+      if (!hasAny) {
+        if (fxHasContent) {
+          fxCtx.clearRect(0, 0, width, height);
+          fxHasContent = false;
+        }
+        return;
+      }
+
+      fxHasContent = true;
+      fxCtx.clearRect(0, 0, width, height);
+      if (!motionEnabled) return;
+
+      drawInkBrushTrail(dt);
+      drawStarRibbonTrail(dt);
+
+      // 拖尾粒子
+      for (let i = trailParticles.length - 1; i >= 0; i--) {
+        const t = trailParticles[i];
+        t.life += dt;
+        if (t.life >= t.maxLife) {
+          trailParticles.splice(i, 1);
+          continue;
+        }
+
+        const p = 1 - t.life / t.maxLife;
+        t.rot += t.vRot * dt;
+
+        if (t.mode === 'day') {
+          t.swayPhase += 0.1 * dt;
+          t.x += (t.vx + Math.sin(t.swayPhase) * 0.3) * dt;
+          t.y += t.vy * dt;
+          if (t.kind === 'ink') {
+            fxCtx.beginPath();
+            fxCtx.arc(t.x, t.y, t.r * p, 0, Math.PI * 2);
+            fxCtx.fillStyle = `rgba(36, 62, 82, ${p * 0.45})`;
+            fxCtx.fill();
+          } else if (t.kind === 'petal') {
+            drawSprite(fxCtx, plumPetalSprite, t.x, t.y, t.r * (0.7 + 0.3 * p), t.rot, p * 0.9);
+          } else {
+            drawSprite(fxCtx, smallSnowSprite, t.x, t.y, t.r * (0.55 + 0.45 * p), t.rot, p * 0.92);
+          }
+        } else {
+          t.twinklePhase += 0.25 * dt;
+          t.x += t.vx * dt;
+          t.y += t.vy * dt;
+          const twinkle = 0.65 + 0.35 * Math.sin(t.twinklePhase);
+          const sprite = t.fourPoint ? starSprites4[t.colorIdx] : starSprites5[t.colorIdx];
+          drawSprite(fxCtx, sprite, t.x, t.y, t.r * (0.5 + 0.55 * p), t.rot, p * twinkle * 0.95);
+        }
+      }
+
+      // 爆开粒子
+      for (let i = burstParticles.length - 1; i >= 0; i--) {
+        const b = burstParticles[i];
+        b.life += dt;
+        if (b.life >= b.maxLife) {
+          burstParticles.splice(i, 1);
+          continue;
+        }
+
+        const p = 1 - b.life / b.maxLife;
+        if (b.mode === 'night') {
+          b.prevX = b.x;
+          b.prevY = b.y;
+        }
+
+        const dragFactor = Math.pow(b.drag, dt);
+        b.vx *= dragFactor;
+        b.vy = b.vy * dragFactor + b.gravity * dt;
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.rot += b.vRot * dt;
+
+        if (b.mode === 'day') {
+          if (b.kind === 'ink') {
+            fxCtx.beginPath();
+            fxCtx.arc(b.x, b.y, b.r * p, 0, Math.PI * 2);
+            fxCtx.fillStyle = `rgba(36, 66, 88, ${p * 0.55})`;
+            fxCtx.fill();
+          } else if (b.kind === 'grain') {
+            fxCtx.beginPath();
+            fxCtx.arc(b.x, b.y, b.r * p, 0, Math.PI * 2);
+            fxCtx.fillStyle = `rgba(255, 255, 255, ${p * 0.95})`;
+            fxCtx.strokeStyle = `rgba(42, 74, 98, ${p * 0.45})`;
+            fxCtx.lineWidth = 0.8;
+            fxCtx.fill();
+            fxCtx.stroke();
+          } else if (b.kind === 'petal') {
+            drawSprite(fxCtx, plumPetalSprite, b.x, b.y, b.r * (0.75 + 0.3 * p), b.rot, p * 0.95);
+          } else {
+            const sprite = b.large ? largeSnowSprite : smallSnowSprite;
+            drawSprite(fxCtx, sprite, b.x, b.y, b.r * (0.62 + 0.42 * p), b.rot, p * 0.98);
+          }
+        } else {
+          const rgb = starPalette[b.colorIdx];
+          fxCtx.beginPath();
+          fxCtx.moveTo(b.prevX, b.prevY);
+          fxCtx.lineTo(b.x, b.y);
+          fxCtx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${p * 0.55})`;
+          fxCtx.lineWidth = b.isSpark ? 1.1 : 1.4;
+          fxCtx.stroke();
+
+          if (b.isSpark) {
+            fxCtx.beginPath();
+            fxCtx.arc(b.x, b.y, b.r * p, 0, Math.PI * 2);
+            fxCtx.fillStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${p * 0.95})`;
+            fxCtx.fill();
+          } else if (b.isFlare) {
+            drawSprite(fxCtx, goldFlareSprite, b.x, b.y, b.r * (0.6 + 0.45 * p), b.rot, p);
+          } else {
+            const sprite = b.fourPoint ? starSprites4[b.colorIdx] : starSprites5[b.colorIdx];
+            drawSprite(fxCtx, sprite, b.x, b.y, b.r * (0.55 + 0.5 * p), b.rot, p);
+          }
+        }
+      }
+
+      // 爆开放射流星尾迹
+      for (let i = burstComets.length - 1; i >= 0; i--) {
+        const cm = burstComets[i];
+        cm.life += dt;
+        if (cm.life >= cm.maxLife) {
+          burstComets.splice(i, 1);
+          continue;
+        }
+        const p = 1 - cm.life / cm.maxLife;
+        const prevX = cm.x;
+        const prevY = cm.y;
+        cm.x += cm.vx * dt;
+        cm.y += cm.vy * dt;
+        const tailX = prevX - cm.vx * 4.5;
+        const tailY = prevY - cm.vy * 4.5;
+
+        const grad = fxCtx.createLinearGradient(cm.x, cm.y, tailX, tailY);
+        grad.addColorStop(0, `rgba(255, 250, 236, ${p})`);
+        grad.addColorStop(1, cm.gold ? 'rgba(240, 206, 130, 0)' : 'rgba(124, 196, 250, 0)');
+        fxCtx.beginPath();
+        fxCtx.moveTo(cm.x, cm.y);
+        fxCtx.lineTo(tailX, tailY);
+        fxCtx.strokeStyle = grad;
+        fxCtx.lineWidth = 1.8;
+        fxCtx.lineCap = 'round';
+        fxCtx.stroke();
+      }
+
+      drawDayClickBlooms(dt);
+      drawChargeVortex(dt);
+      drawSpectacle(dt);
+    };
+
+    const loop = (now) => {
+      if (document.hidden || !motionEnabled) return;
+      const dt = lastFrameTime ? Math.min(2, Math.max(0.5, (now - lastFrameTime) / 16.667)) : 1;
+      lastFrameTime = now;
+      drawBackground(true, dt);
+      drawCursorFx(dt);
+      rafId = requestAnimationFrame(loop);
+    };
+
+    const restart = () => {
+      cancelAnimationFrame(rafId);
+      lastFrameTime = 0;
+      if (motionEnabled && !document.hidden) {
+        rafId = requestAnimationFrame(loop);
+      } else {
+        inkBrushTrail.length = 0;
+        starRibbonTrail.length = 0;
+        trailParticles.length = 0;
+        dayClickBlooms.length = 0;
+        burstParticles.length = 0;
+        burstComets.length = 0;
+        inwardParticles.length = 0;
+        spectacleParticles.length = 0;
+        spectacleMeteors.length = 0;
+        chargeState.active = false;
+        spectacleState.active = false;
+        fxHasContent = false;
+        fxCtx.clearRect(0, 0, width, height);
+        drawBackground(false, 1);
+      }
+    };
+
+    window.addEventListener('resize', () => {
+      resize();
+      if (!motionEnabled) drawBackground(false, 1);
+    });
+
+    window.addEventListener('theme-change', () => {
+      if (!motionEnabled) drawBackground(false, 1);
+    });
+
+    window.addEventListener('motion-change', (e) => {
+      motionEnabled = Boolean(e?.detail?.enabled);
+      restart();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        cancelAnimationFrame(rafId);
+      } else {
+        restart();
+      }
+    });
+
+    resize();
+    restart();
+  })();
+</script>

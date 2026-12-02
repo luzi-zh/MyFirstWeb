@@ -1,0 +1,66 @@
+---
+import { getCollection, render } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import PageBanner from '../../components/PageBanner.astro';
+import { formatDate, formatTime } from '../../utils/date';
+
+const moments = (await getCollection('moments')).sort(
+  (a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf()
+);
+
+const renderedMoments = await Promise.all(
+  moments.map(async (moment) => {
+    const { Content } = await render(moment);
+    return { moment, Content };
+  })
+);
+---
+
+<BaseLayout title="碎碎念" description="雪夜随想、实验瞬间与日常片段时间线。">
+  <PageBanner
+    title="碎碎念 · 微动态"
+    subtitle="不急着写成完整长文的零星思考、代码排查小记，以及抬头看天时的片刻感想。"
+    badge="星雪手记"
+    poeticHint="片语微光 · 岁时记事"
+  />
+
+  <div class="relative max-w-3xl pl-6 sm:pl-9 space-y-6 before:content-[''] before:absolute before:left-[7px] before:top-2 before:bottom-2 before:w-[1.5px] before:bg-gradient-to-b before:from-[var(--accent-gold)] before:via-[var(--accent-primary)] before:to-transparent reveal-on-scroll">
+    {renderedMoments.map(({ moment, Content }) => (
+      <article class="relative celestial-card celestial-card-hover ink-corner rounded-2xl p-5 sm:p-6">
+        <!-- 时间轴星雪发光节点 -->
+        <span
+          class="absolute -left-[24px] sm:-left-[35px] top-6 w-3 h-3 rounded-full bg-[var(--bg-base)] border-2 border-[var(--accent-gold)] shadow-[0_0_10px_var(--accent-gold)]"
+          aria-hidden="true"
+        ></span>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)] mb-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <time datetime={moment.data.pubDate.toISOString()} class="font-medium text-[var(--text-secondary)]">
+              {formatDate(moment.data.pubDate)}
+            </time>
+            <span class="font-mono text-[11px] text-[var(--accent-gold)]">{formatTime(moment.data.pubDate)}</span>
+            {moment.data.location && <span>· {moment.data.location}</span>}
+          </div>
+
+          {moment.data.mood && (
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+              {moment.data.mood}
+            </span>
+          )}
+        </div>
+
+        <div class="prose-ink text-[15px] leading-relaxed [&>p:first-child]:mt-0 [&>p:last-child]:mb-0">
+          <Content />
+        </div>
+
+        {moment.data.tags.length > 0 && (
+          <div class="mt-3.5 pt-3 border-t border-[var(--border-ink)] flex flex-wrap gap-2">
+            {moment.data.tags.map((tag) => (
+              <span class="text-xs text-[var(--text-muted)]">#{tag}</span>
+            ))}
+          </div>
+        )}
+      </article>
+    ))}
+  </div>
+</BaseLayout>

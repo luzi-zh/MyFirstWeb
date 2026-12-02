@@ -1,0 +1,108 @@
+---
+export interface TocHeading {
+  depth: number;
+  slug: string;
+  text: string;
+}
+
+interface Props {
+  headings: TocHeading[];
+}
+
+const { headings } = Astro.props;
+const filteredHeadings = headings.filter(
+  (h) => h.depth >= 2 && h.depth <= 3 && h.slug !== 'footnote-label'
+);
+---
+
+{filteredHeadings.length > 0 && (
+  <>
+    <!-- 移动端顶部折叠目录 -->
+    <details class="lg:hidden mb-8 paper-card rounded-lg px-4 py-3 text-sm">
+      <summary class="cursor-pointer font-serif-ink font-semibold text-[var(--text-ink)] select-none">
+        文章目录（{filteredHeadings.length} 节）
+      </summary>
+      <ul class="mt-3 space-y-1.5 border-t border-[var(--border-ink)] pt-3">
+        {filteredHeadings.map((heading) => (
+          <li class={heading.depth === 3 ? 'pl-4' : ''}>
+            <a
+              href={`#${heading.slug}`}
+              class="block py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors"
+            >
+              {heading.text}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </details>
+
+    <!-- 桌面端右侧粘性悬浮目录 -->
+    <aside class="hidden lg:block">
+      <div class="sticky top-24 pl-5 border-l border-[var(--border-ink)]">
+        <p class="font-serif-ink text-xs font-semibold tracking-widest uppercase text-[var(--text-muted)] mb-3">
+          目录索引
+        </p>
+        <nav aria-label="文章目录">
+          <ul class="space-y-1.5 text-[13px] leading-relaxed" data-toc-list>
+            {filteredHeadings.map((heading) => (
+              <li class={heading.depth === 3 ? 'pl-3.5' : ''}>
+                <a
+                  href={`#${heading.slug}`}
+                  data-toc-link={heading.slug}
+                  class="block py-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] transition-colors"
+                >
+                  {heading.text}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      </div>
+    </aside>
+  </>
+)}
+
+<script is:inline>
+  (() => {
+    const links = Array.from(document.querySelectorAll('[data-toc-link]'));
+    if (links.length === 0) return;
+
+    const map = new Map();
+    for (const link of links) {
+      const slug = link.getAttribute('data-toc-link');
+      if (slug) map.set(slug, link);
+    }
+
+    const targets = Array.from(map.keys())
+      .map((slug) => document.getElementById(slug))
+      .filter((el) => el !== null);
+
+    if (targets.length === 0) return;
+
+    const setActive = (slug) => {
+      for (const [key, el] of map.entries()) {
+        if (key === slug) {
+          el.classList.add('text-[var(--accent-primary)]', 'font-medium');
+          el.classList.remove('text-[var(--text-muted)]');
+        } else {
+          el.classList.remove('text-[var(--accent-primary)]', 'font-medium');
+          el.classList.add('text-[var(--text-muted)]');
+        }
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0 && visible[0].target.id) {
+          setActive(visible[0].target.id);
+        }
+      },
+      { rootMargin: '-90px 0px -65% 0px', threshold: 0.1 }
+    );
+
+    targets.forEach((t) => observer.observe(t));
+  })();
+</script>

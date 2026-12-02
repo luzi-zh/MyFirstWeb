@@ -1,0 +1,47 @@
+---
+import { withBase } from '../utils/url';
+
+interface Props {
+  volume: string;
+  title: string;
+  subtitle: string;
+  moreHref?: string;
+  moreLabel?: string;
+}
+
+const { volume, title, subtitle, moreHref, moreLabel = '查看全部' } = Astro.props;
+---
+
+<div class="mb-7">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+    <div class="space-y-1.5">
+      <div class="inline-flex items-center gap-2 text-xs font-serif-ink tracking-[0.22em] text-[var(--accent-gold)]">
+        <span aria-hidden="true">✦</span>
+        <span>{volume}</span>
+      </div>
+      <h2 class="font-serif-ink text-2xl sm:text-3xl font-semibold tracking-wide text-shimmer-ink">
+        {title}
+      </h2>
+      <p class="text-xs sm:text-sm text-[var(--text-secondary)]">
+        {subtitle}
+      </p>
+    </div>
+
+    {moreHref && (
+      <a
+        href={withBase(moreHref)}
+        class="inline-flex items-center gap-1.5 self-start sm:self-end px-3.5 py-1.5 rounded-full text-xs font-medium border border-[color-mix(in_srgb,var(--accent-gold)_38%,var(--border-ink))] bg-[var(--bg-paper)] text-[var(--accent-primary)] hover:border-[var(--accent-gold)] hover:bg-[var(--accent-gold-soft)] transition-all"
+      >
+        <span>{moreLabel}</span>
+        <span aria-hidden="true">→</span>
+      </a>
+    )}
+  </div>
+
+  <!-- 渐隐鎏金墨韵分界线 -->
+  <div
+    class="mt-4 h-[1px] w-full opacity-55"
+    style="background: linear-gradient(90deg, var(--accent-gold) 0%, var(--accent-primary) 35%, transparent 92%);"
+    aria-hidden="true"
+  ></div>
+</div>

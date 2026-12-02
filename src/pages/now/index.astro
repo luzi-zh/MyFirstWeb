@@ -1,0 +1,56 @@
+---
+import { getCollection, render } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import PageBanner from '../../components/PageBanner.astro';
+import InkDivider from '../../components/InkDivider.astro';
+import { formatDate } from '../../utils/date';
+
+const nowEntries = (await getCollection('now')).sort(
+  (a, b) => b.data.updatedDate.valueOf() - a.data.updatedDate.valueOf()
+);
+
+const latest = nowEntries[0];
+const rendered = latest ? await render(latest) : null;
+---
+
+<BaseLayout title="近况 · Now" description="当下的探索重心、在读书目与生活节奏。">
+  <div class="max-w-3xl">
+    <PageBanner
+      title={latest ? latest.data.title : '此刻近况 · Now'}
+      subtitle={
+        latest
+          ? `最后更新：${formatDate(latest.data.updatedDate)}${latest.data.location ? ` · 坐标：${latest.data.location}` : ''}`
+          : '记录当下的探索重心与生活节奏'
+      }
+      badge={latest?.data.status || '当下状态'}
+      poeticHint="一期一会 · 观照当下"
+    />
+
+    {rendered ? (
+      <div class="reading-glass-shell rounded-2xl p-6 sm:p-9 reveal-on-scroll">
+        <div class="prose-ink">
+          <rendered.Content />
+        </div>
+      </div>
+    ) : (
+      <div class="celestial-card rounded-2xl p-6 text-sm text-[var(--text-muted)]">
+        暂无近况记录，请在 <code class="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)]">src/content/now/current.md</code> 中添加内容。
+      </div>
+    )}
+
+    <InkDivider ornament="star" class="my-10" />
+
+    <p class="text-xs text-[var(--text-muted)] leading-relaxed">
+      关于「Now 页面」：受 Derek Sivers 发起的
+      <a
+        href="https://nownownow.com/about"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="text-[var(--accent-primary)] underline underline-offset-4"
+      >
+        /now movement
+      </a>
+      启发，用来告诉来访的朋友「我现在正在专注什么」，相比静态的个人简介更贴近此刻真实生活。
+    </p>
+  </div>
+</BaseLayout>
